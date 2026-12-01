@@ -1190,6 +1190,7 @@ async function renderConfig() {
   for (const k of ["max_horas4", "libres_objetivo", "max_libres_trabajados", "bloque", "max_dias_seguidos", "tiempo_generador"]) f.elements[k].value = s[k];
   f.elements.cajeros_estrictos.checked = !!s.cajeros_estrictos;
   f.elements.encargado_fuera.checked = !!s.encargado_fuera;
+  $$("[data-filtro]", f).forEach((i) => { i.checked = (s.filtros || {})[i.dataset.filtro] !== false; });
   $("#staffing").innerHTML = `<table class="grid"><thead><tr><th>Puesto</th>${SHIFTS.map((x) => `<th class="num">${x.name}</th>`).join("")}</tr></thead><tbody>
     ${POSITIONS.map((p) => `<tr><td>${POS_NAME[p]}</td>${SHIFTS.map((x) => `<td class="num"><input class="input" type="number" min="0" max="9" style="width:70px" data-st="${x.key}|${p}" value="${s.staffing[x.key]?.[p] || 0}"></td>`).join("")}</tr>`).join("")}
     </tbody></table>`;
@@ -1211,11 +1212,14 @@ async function renderConfig() {
     body.cajeros_estrictos = f.elements.cajeros_estrictos.checked;
     const wasOut = !!A.settings.encargado_fuera;
     body.encargado_fuera = f.elements.encargado_fuera.checked;
+    const prevF = JSON.stringify(A.settings.filtros || {});
+    body.filtros = {};
+    $$("[data-filtro]", f).forEach((i) => { body.filtros[i.dataset.filtro] = i.checked; });
     body.staffing = { T1: {}, T2: {}, T3: {} };
     $$("[data-st]", f).forEach((i) => { const [sh, p] = i.dataset.st.split("|"); body.staffing[sh][p] = Number(i.value); });
     try {
       A.settings = await API.put("/api/admin/settings", body);
-      UI.toast(wasOut !== body.encargado_fuera
+      UI.toast(wasOut !== body.encargado_fuera || prevF !== JSON.stringify(A.settings.filtros || {})
         ? "Guardado. Para que se aplique, volvé a generar el mes (Generar → Rehacer desde la fecha)."
         : "Configuración guardada ✔", 5000);
       setDirty(false);

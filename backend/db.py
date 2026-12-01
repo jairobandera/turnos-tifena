@@ -21,6 +21,16 @@ DEFAULT_SETTINGS = {
     "max_dias_seguidos": 6,
     "tiempo_generador": 45,
     "encargado_fuera": False,   # el encargado no entra en la planilla: queda en "Otros servicios"
+    # filtros del generador: cada regla se puede apagar desde Configuración
+    "filtros": {
+        "noche_bloque": True,            # noches en bloque de 4 con la misma persona
+        "noche_rueda": True,             # rueda de pisteros en la noche
+        "libre_post_noche": True,        # libre el día después de terminar las noches
+        "sin_libre_en_noche": True,      # sin libre en medio de las noches
+        "libre_semanal": True,           # al menos 1 libre por semana
+        "jornales_tope": True,           # el jornalero trabaja exactamente sus jornales
+        "encargado_sin_tarde_finde": True,  # el encargado no hace tarde sábado ni domingo
+    },
     "staffing": {
         "T3": {"cajero": 1, "pistero": 1},
         "T1": {"cajero": 1, "shop": 1, "pistero": 2, "auxiliar": 1},
@@ -97,7 +107,10 @@ def month_bounds(year, month):
 def get_settings(conn):
     s = json.loads(json.dumps(DEFAULT_SETTINGS))
     for row in conn.execute("SELECT key, value FROM settings"):
-        s[row["key"]] = json.loads(row["value"])
+        val = json.loads(row["value"])
+        if row["key"] == "filtros" and isinstance(val, dict):
+            val = {**DEFAULT_SETTINGS["filtros"], **{k: bool(v) for k, v in val.items() if k in DEFAULT_SETTINGS["filtros"]}}
+        s[row["key"]] = val
     return s
 
 

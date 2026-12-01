@@ -209,3 +209,28 @@ def test_noches_de_pisteros_en_bloques_y_parejas(conn):
         runs.append(run)
         sueltas += sum(1 for x in runs if x == 1)
     assert sueltas <= 1, sueltas   # como mucho una noche suelta en todo el mes
+
+
+def test_encargado_sin_tardes_fin_de_semana(diciembre):
+    from datetime import date
+    maycol = diciembre["maycol"]
+    finde = [a for a in diciembre["r"]["assignments"] if a["employee_id"] == maycol and a["shift"] == "T2"
+             and date.fromisoformat(a["date"]).weekday() >= 5]
+    assert finde == []
+
+
+def test_filtros_por_defecto_y_guardado(conn):
+    s = db.get_settings(conn)
+    assert all(s["filtros"].values()) and len(s["filtros"]) == 7
+    db.save_settings(conn, {"filtros": {"encargado_sin_tarde_finde": False}})
+    s = db.get_settings(conn)
+    assert s["filtros"]["encargado_sin_tarde_finde"] is False and s["filtros"]["noche_bloque"] is True
+
+
+def test_filtros_desmarcados_generan(conn):
+    emps, settings, lic = db.get_employees(conn), db.get_settings(conn), db.get_licenses(conn)
+    settings["tiempo_generador"] = 20
+    settings["filtros"] = {k: False for k in settings["filtros"]}
+    f, l = db.month_bounds(2026, 12)
+    r = scheduler.generate(2026, 12, emps, db.get_assignments(conn, f - timedelta(days=20), l), lic, settings)
+    assert r["ok"]

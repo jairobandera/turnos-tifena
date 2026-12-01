@@ -48,6 +48,17 @@ W_OTROS = 30              # encargado en "Otros servicios" cuando sobra gente (a
 
 
 
+def filtro(settings, key):
+    """Filtros del generador (Configuración): si falta, cuenta como marcado."""
+    return bool((settings.get("filtros") or {}).get(key, True))
+
+
+def finde_tarde_bloqueada(settings, e, d, s):
+    """Filtro: el encargado no hace la tarde los sábados ni domingos."""
+    return (s == "T2" and "otro" in e["positions"] and parse_date(d).weekday() >= 5
+            and filtro(settings, "encargado_sin_tarde_finde"))
+
+
 def next_allowed(shift, allowed):
     """Turno que sigue en la rotación salteando los que la persona no hace (ej. Maycol: Mañana -> Tarde)."""
     nxt = NEXT_SHIFT[shift]
@@ -128,9 +139,17 @@ def generate(year, month, employees, assignments, licenses, settings, desde=None
     closed_d = closed_days(special)
     common = (days, free_set, by_day, lic, B, max_h4, target_libres, max_seg, month_days, closed_shift, closed_d)
     extras = extras or {}
-    # Paso 1: la noche de los pisteros, sola y con reglas fijas (bloques de 4 en rueda + libre al día siguiente)
-    night_plan, force_off = _plan_pistero_nights(emps, days, free_set, by_day, locked, lic, closed_shift, B)
-    locked = locked + night_plan
+    F = {k: filtro(settings, k) for k in ("noche_bloque", "noche_rueda", "libre_post_noche", "sin_libre_en_noche",
+                                         "libre_semanal", "jornales_tope", "encargado_sin_tarde_finde")}
+    # Paso 1: la noche de los pisteros, sola y con reglas fijas (bloques de 4 en rueda + libre al día siguiente).
+    # Sin el filtro de la rueda, los bloques los reparte el generador; sin el de bloques, noches sueltas.
+    if F["noche_bloque"] and F["noche_rueda"]:
+        night_plan, force_off = _plan_pistero_nights(emps, days, free_set, by_day, locked, lic, closed_shift, B)
+        if not F["libre_post_noche"]:
+            force_off = set()
+        locked = locked + night_plan
+    else:
+        force_off = set()
     phases = [True, False] if settings.get("cajeros_estrictos", True) else [False]
     result = None
     for strict in phases:
@@ -142,17 +161,17 @@ def generate(year, month, employees, assignments, licenses, settings, desde=None
             only_caj = {s: {"cajero": need["cajero"]} for s, need in staffing.items() if need.get("cajero")}
             locked_caj = [a for a in locked if a["employee_id"] in {e["id"] for e in cajeros}]
             r1 = _solve(strict, cajeros, only_caj, locked_caj, *common, time_limit * 0.3, night_bonus=True, prefer=prefer, max_lib_trab=max_lib_trab,
-                        extras={})
+                        extras={}, F=F)
             if r1["ok"]:
                 forced += [a for a in r1["assignments"] if not a.get("locked")]
         result = _solve(strict, emps, staffing, forced, *common, time_limit * 0.7, prefer=prefer, extras=extras, max_lib_trab=max_lib_trab,
-                        force_off=force_off)
+                        force_off=force_off, F=F)
         if result["ok"] and cajeros and (result["faltantes"] or result.get("libres_cortos")):
             # quedó un hueco (o alguien sin sus libres) por haber fijado antes a los cajeros:
             # probar todo junto, arrancando desde la solución que ya hay, y quedarse con lo mejor
             hints = {(a["employee_id"], a["date"], a["shift"], a["position"]) for a in result["assignments"]}
             alt = _solve(strict, emps, staffing, list(locked), *common, time_limit, prefer=prefer, extras=extras, max_lib_trab=max_lib_trab,
-                         hints=hints, force_off=force_off)
+                         hints=hints, force_off=force_off, F=F)
             # antes que dejar a alguien sin sus libres, preferimos dejar el hueco a la vista (el encargado decide)
             key = lambda r: (bool(r.get("libres_cortos")), len(r["faltantes"]), r["costo"])
             if alt["ok"] and key(alt) < key(result):
@@ -191,10 +210,12 @@ def _balance_libres(result, year, month, hist, emps, licenses, settings, closure
     max_h4 = int(settings.get("max_horas4", 2))
     max_seg = int(settings.get("max_dias_seguidos", 6))
 
+    libre_post = filtro(settings, "libre_post_noche")
+
     def can(e, d, s, p):
         return (e and e["active"] and e["positions"].get(p) in ("principal", "suplente") and s in (e.get("shifts") or SH)
                 and d not in lic.get(e["id"], ()) and special.get(d, {}).get(s, "") is not None
-                and not e.get("jornalero") and not e.get("fuera"))
+                and not e.get("jornalero") and not e.get("fuera") and not finde_tarde_bloqueada(settings, e, d, s))
 
     def faults(eid, items):
         """Cuántas reglas rompe eid con estas asignaciones (turnos pegados, horas de 4 de más,
@@ -209,7 +230,7 @@ def _balance_libres(result, year, month, hist, emps, licenses, settings, closure
             run = run + 1 if iso(d) in worked else 0
             if run > max_seg and iso(d) >= iso(first):
                 n += 1
-        nights = {t[2] for t in tl if t[3] == "T3"}
+        nights = {t[2] for t in tl if t[3] == "T3"} if libre_post else set()
         for d in nights:
             nxt = iso(parse_date(d) + timedelta(days=1))
             if nxt not in nights and nxt in worked and special.get(nxt, {}).get("T3", "") is not None:
@@ -347,7 +368,8 @@ def _plan_pistero_nights(emps, days, free_set, by_day, locked, lic, closed_shift
     return plan, force_off
 
 
-def _pistero_night_blocks(m, pen, x, emps, days, free_set, by_day, lic, closed_shift, B, night_pistero, in_rueda):
+def _pistero_night_blocks(m, pen, x, emps, days, free_set, by_day, lic, closed_shift, B, night_pistero, in_rueda,
+                          ws=None, rueda=True, libre_post=True):
     """Las noches de pistero van en bloques fijos de B días seguidos (continuando los del mes anterior):
     cada bloque lo hace UNA persona entera. Rueda: nadie repite bloque hasta que pasaron los demás."""
     pool = [ei for ei, e in enumerate(emps) if night_pistero(e)]
@@ -398,6 +420,11 @@ def _pistero_night_blocks(m, pen, x, emps, days, free_set, by_day, lic, closed_s
                     m.Add(x[key] == y[ei, b])   # toda la noche del bloque, la misma persona
                 else:
                     m.Add(x[key] == 0)
+            after = tdays[-1] + 1
+            if libre_post and ws is not None and (ei, b) in y and after < n and days[after] in free_set:
+                m.Add(sum(ws[ei, after, s] for s in SH) == 0).OnlyEnforceIf(y[ei, b])   # libre al terminar
+    if not rueda:
+        return
     # rueda: en cualquier tramo de (cantidad de pisteros de la rueda) bloques, cada uno hace a lo sumo uno
     rueda_pool = [ei for ei in pool if in_rueda(emps[ei])]
     R = max(1, len(rueda_pool))
@@ -449,7 +476,7 @@ def _repair_holes(result, year, month, hist, emps, licenses, settings, closures,
     def can(e, d, s, p):
         return (e["positions"].get(p) in ("principal", "suplente") and s in (e.get("shifts") or SH)
                 and d not in lic.get(e["id"], ()) and special.get(d, {}).get(s, "") is not None
-                and not e.get("jornalero") and not e.get("fuera"))
+                and not e.get("jornalero") and not e.get("fuera") and not finde_tarde_bloqueada(settings, e, d, s))
 
     def rest_ok(eid, extra, remove=None):
         base = [a for a in A if a is not remove]
@@ -530,7 +557,9 @@ def _repair_holes(result, year, month, hist, emps, licenses, settings, closures,
 
 def _solve(strict, emps, staffing, locked, days, free_set, by_day, lic, B, max_h4,
            target_libres, max_seg, month_days, closed_shift, closed_d, time_limit, night_bonus=False,
-           prefer=frozenset(), extras=None, hints=None, force_off=None, max_lib_trab=1):
+           prefer=frozenset(), extras=None, hints=None, force_off=None, max_lib_trab=1, F=None):
+    F = F or {}
+    on = lambda k: F.get(k, True)
     m = cp_model.CpModel()
     pen = []
     shortfalls = []
@@ -613,6 +642,9 @@ def _solve(strict, emps, staffing, locked, days, free_set, by_day, lic, B, max_h
                         if not is_locked and (lvl in (None, "ocasional") or s not in allowed
                                               or staffing_for(staffing, extras, d, s).get(p, 0) == 0):
                             continue
+                        if (not is_locked and encargado and s == "T2" and on("encargado_sin_tarde_finde")
+                                and parse_date(d).weekday() >= 5):
+                            continue   # filtro: el encargado no hace la tarde sábado ni domingo
                         xv = m.NewBoolVar("")
                         x[ei, t, s, p] = xv
                         xs.append(xv)
@@ -687,7 +719,7 @@ def _solve(strict, emps, staffing, locked, days, free_set, by_day, lic, B, max_h
                 prevc, prevfull = c, full
             elif is_free and not phase_mode:
                 pen.append((W_SWITCH_FIJO, switch))
-            if rot and is_free:
+            if rot and is_free and on("sin_libre_en_noche"):
                 # en la noche nadie tiene libre: libre después de una noche sin haber completado el bloque
                 gap = m.NewBoolVar("")
                 m.Add(gap >= o + prevL[SH.index("T3")] + (1 - prevfull_before) - 2)
@@ -711,7 +743,7 @@ def _solve(strict, emps, staffing, locked, days, free_set, by_day, lic, B, max_h
                                 m.Add(ws[ei, t, "T3"] == 1).OnlyEnforceIf(z[k])
                         elif blk == 1:
                             m.Add(ws[ei, t, "T1"] + ws[ei, t, "T3"] == 0).OnlyEnforceIf(z[k])
-                            if (k + t) % CICLO == B:
+                            if (k + t) % CICLO == B and on("libre_post_noche"):
                                 # el día siguiente a terminar las noches: libre
                                 m.Add(ws[ei, t, "T2"] == 0).OnlyEnforceIf(z[k])
                         else:
@@ -739,7 +771,7 @@ def _solve(strict, emps, staffing, locked, days, free_set, by_day, lic, B, max_h
                         m.Add(z[k] == 0)
 
         # --- rueda de noches (pisteros) ---
-        if "T3" in allowed and not night_bonus and not phase_mode and not night_pistero(e):
+        if "T3" in allowed and not night_bonus and not phase_mode and not night_pistero(e) and on("noche_bloque"):
             # La noche la hace siempre la misma persona 4 noches seguidas (cajero y pistero).
             # Una noche de cierre (25/12, 01/01) cuenta dentro del bloque. Sólo se corta si no queda otra.
             def night(t):
@@ -808,11 +840,18 @@ def _solve(strict, emps, staffing, locked, days, free_set, by_day, lic, B, max_h
             # lo configurado es un TOPE: nunca más jornales de los puestos (si falta gente, queda "Falta" a la vista)
             fixed_worked = sum(1 for t in avail if days[t] not in free_set
                                and any(a["employee_id"] == eid for a in by_day.get(days[t], [])))
-            m.Add(worked <= max(goal, fixed_worked))
-            # y trabaja los jornales que tiene puestos (es la titular del spot de la tarde): no se le recortan
-            dev = m.NewIntVar(0, 62, "")
-            m.Add(dev >= goal - worked)
-            pen.append((W_JORNAL_FALTA, dev))
+            if on("jornales_tope"):
+                m.Add(worked <= max(goal, fixed_worked))
+                # y trabaja los jornales que tiene puestos (es la titular del spot de la tarde): no se le recortan
+                dev = m.NewIntVar(0, 62, "")
+                m.Add(dev >= goal - worked)
+                pen.append((W_JORNAL_FALTA, dev))
+            else:
+                # sin el filtro: los jornales son una guía (lo más cerca posible, de más o de menos)
+                dev = m.NewIntVar(0, 62, "")
+                m.Add(dev >= goal - worked)
+                m.Add(dev >= worked - goal)
+                pen.append((W_JORNAL_DESVIO, dev))
         if jornalero:
             avail = []   # el jornalero no tiene mínimo ni tope de libres
         if not jornalero:
@@ -846,15 +885,18 @@ def _solve(strict, emps, staffing, locked, days, free_set, by_day, lic, B, max_h
             week.append(t)
             if parse_date(d).weekday() == 6 or t == len(days) - 1:
                 tt = [k for k in week if days[k] in month_set and days[k] not in lic_e and days[k] not in closed_d]
-                if len(tt) >= 5 and any(days[k] in free_set for k in tt):
+                if len(tt) >= 5 and any(days[k] in free_set for k in tt) and on("libre_semanal"):
                     z = m.NewBoolVar("")
                     m.Add(sum(off[ei, k] for k in tt) + z >= 1)
                     pen.append((W_SEMANA_SIN_LIBRE, z))
                 week = []
 
     # --- noches de pistero: calendario fijo de bloques de 4 días; el generador elige QUIÉN hace cada bloque ---
-    if not night_bonus:
-        pass   # las noches de pistero ya vienen armadas (ver _plan_pistero_nights): acá sólo se respetan
+    if not night_bonus and on("noche_bloque") and not on("noche_rueda"):
+        # sin la rueda: los bloques de 4 los reparte el generador (las noches no vienen armadas de antes)
+        _pistero_night_blocks(m, pen, x, emps, days, free_set, by_day, lic, closed_shift, B, night_pistero, in_rueda,
+                              ws=ws, rueda=False, libre_post=on("libre_post_noche"))
+    # con la rueda, las noches de pistero ya vienen armadas (ver _plan_pistero_nights): acá sólo se respetan
 
     # --- dotación ---
     unfilled = []

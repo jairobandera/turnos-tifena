@@ -274,3 +274,11 @@ table.grid th.sticky { background: #f6f7f9; z-index: 2; }
 #emp-table [data-jdias] { width: 56px !important; }
 #emp-table th { font-size: 11px; }
 
+
+/* Filtros del generador (Configuración) */
+.filtros { display: grid; gap: 14px; grid-template-columns: 1fr; }
+@media (min-width: 900px) { .filtros { grid-template-columns: repeat(3, 1fr); } }
+.filtro-grupo h4 { margin: 0 0 6px; font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted, #667); }
+.filtro { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; cursor: pointer; color: var(--ink); }
+.filtro input { width: 20px; height: 20px; flex: none; margin-top: 2px; }
+.filtro small { display: block; color: var(--muted, #667); font-size: 12.5px; margin-top: 2px; }

@@ -110,6 +110,26 @@
         <div id="pwd-alert"></div>
         <form id="cfg-form">
         <div class="card">
+          <h3>Filtros del generador</h3>
+          <p class="muted" style="margin-top:0">Reglas que el generador respeta al armar los turnos. Al desmarcar un filtro, la próxima vez que generes no se va a aplicar. Lo ya armado no cambia hasta que vuelvas a generar.</p>
+          <div class="filtros">
+            <div class="filtro-grupo"><h4>Noches</h4>
+              <label class="filtro"><input type="checkbox" data-filtro="noche_bloque"><span><b>Bloque de 4 noches</b><small>La noche la hace la misma persona 4 noches seguidas (cajero y pistero).</small></span></label>
+              <label class="filtro"><input type="checkbox" data-filtro="noche_rueda"><span><b>Rueda de pisteros</b><small>El bloque de noches le toca al pistero que hace más tiempo que no hace noche.</small></span></label>
+              <label class="filtro"><input type="checkbox" data-filtro="libre_post_noche"><span><b>Libre después de la noche</b><small>El día siguiente a terminar las noches, libre.</small></span></label>
+              <label class="filtro"><input type="checkbox" data-filtro="sin_libre_en_noche"><span><b>Sin libre en medio de las noches</b><small>Nadie tiene un libre entre sus noches.</small></span></label>
+            </div>
+            <div class="filtro-grupo"><h4>Libres</h4>
+              <label class="filtro"><input type="checkbox" data-filtro="libre_semanal"><span><b>1 libre por semana</b><small>Cada uno tiene al menos un libre de lunes a domingo.</small></span></label>
+              <label class="filtro"><input type="checkbox" data-filtro="jornales_tope"><span><b>Jornales como tope</b><small>El jornalero trabaja exactamente los jornales que tiene puestos (ej. Soledad).</small></span></label>
+            </div>
+            <div class="filtro-grupo"><h4>Encargado</h4>
+              <label class="filtro"><input type="checkbox" data-filtro="encargado_sin_tarde_finde"><span><b>Sin tardes el fin de semana</b><small>El encargado no trabaja la tarde los sábados ni domingos (la mañana sí).</small></span></label>
+            </div>
+          </div>
+          <div class="actionbar" style="margin-top:14px"><button class="btn primary cfg-save">💾 Guardar filtros</button></div>
+        </div>
+        <div class="card">
           <h3>Reglas del generador</h3>
             <div class="form-grid">
               <label class="field">Máximo de horas de 4 por mes (por empleado)<input type="number" min="0" name="max_horas4"></label>

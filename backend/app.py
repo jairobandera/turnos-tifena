@@ -527,6 +527,9 @@ def admin_settings():
         clean["cajeros_estrictos"] = bool(data["cajeros_estrictos"])
     if "encargado_fuera" in data:
         clean["encargado_fuera"] = bool(data["encargado_fuera"])
+    if isinstance(data.get("filtros"), dict):
+        base = db.get_settings(c)["filtros"]
+        clean["filtros"] = {k: bool(data["filtros"].get(k, v)) for k, v in base.items()}
     if "staffing" in data:
         st = {}
         for s in db.SHIFTS:

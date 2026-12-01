@@ -567,12 +567,21 @@ def analyze(year, month, assignments, employees, licenses, settings, closures=()
                         issue("warn", f"{emp['name']}: pasa de {SHIFT_NAME[prev]} a {SHIFT_NAME[b['shift']]} (le toca {SHIFT_NAME[NEXT_SHIFT[prev]]})", date=b["days"][0], employee_id=eid)
 
         # en la noche nadie tiene libre: noche, libre, noche
+        filtros = settings.get("filtros") or {}
         nights = {t[2] for t in tl if t[3] == "T3"}
         for d in month_days:
             prev_d, next_d = iso(parse_date(d) - timedelta(days=1)), iso(parse_date(d) + timedelta(days=1))
-            if (d not in worked_days and d not in lic_days and d not in closed
+            if (filtros.get("sin_libre_en_noche", True) and d not in worked_days and d not in lic_days and d not in closed
                     and prev_d in nights and next_d in nights):
                 issue("warn", f"{emp['name']}: libre en medio de sus noches", date=d, employee_id=eid)
+
+        # filtro: el encargado no hace la tarde sábado ni domingo
+        if "otro" in emp["positions"] and filtros.get("encargado_sin_tarde_finde", True):
+            for d in sorted({t[2] for t in tl if t[3] == "T2" and m_start <= t[2] <= m_end}):
+                if parse_date(d).weekday() >= 5:
+                    dia = "sábado" if parse_date(d).weekday() == 5 else "domingo"
+                    issue("warn", f"{emp['name']}: tarde del {dia} {fmt_day(d)} (filtro: encargado sin tardes el fin de semana)",
+                          date=d, employee_id=eid)
 
         if len(h4_dates) > max_h4:
             issue("warn", f"{emp['name']}: {len(h4_dates)} horas de 4 en el mes (máximo {max_h4})", employee_id=eid)
