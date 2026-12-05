@@ -25,6 +25,24 @@ function posFullName(shift, pos, note) {
   return pos === "cajero" && shift !== "T3" ? "Cajero Pista" : POS_NAME[pos];
 }
 
+/** Filtro "Mostrar auxiliares" desmarcado: los auxiliares no se ven (los arma otra persona a mano). */
+function auxOcultos(settings) {
+  return !!settings && !!settings.filtros && settings.filtros.mostrar_auxiliares === false;
+}
+
+/** Empleado que sólo hace auxiliar (Silvia, Valeria, Fabiana). */
+function soloAux(e) {
+  const lv = Object.entries(e.positions || {}).filter(([, l]) => l === "principal" || l === "suplente").map(([p]) => p);
+  return lv.length > 0 && lv.every((p) => p === "auxiliar");
+}
+
+/** Dotación para mostrar: sin auxiliar si están ocultos. */
+function staffingVista(settings) {
+  const st = (settings && settings.staffing) || {};
+  if (!auxOcultos(settings)) return st;
+  return Object.fromEntries(Object.entries(st).map(([s, need]) => [s, Object.fromEntries(Object.entries(need).filter(([p]) => p !== "auxiliar"))]));
+}
+
 /** Arma un mapa {empId: Set(fechas)} a partir de las licencias. */
 function licenseDaysMap(licenses) {
   const map = new Map();
@@ -42,6 +60,7 @@ function licenseDaysMap(licenses) {
  */
 function renderDay(date, assigns, ctx) {
   const E = UI.esc;
+  if (ctx.ocultarAux) assigns = assigns.filter((a) => a.position !== "auxiliar");
   const issues = (ctx.issues || []).filter((i) => i.date === date);
   const issueFor = (eid) => {
     const mine = issues.filter((i) => i.employee_id === eid);
@@ -110,7 +129,7 @@ function renderDay(date, assigns, ctx) {
   // libres: licencias primero, igual que en la planilla
   let libresHtml = "";
   if ((assigns.length || ctx.editable) && !allClosed) {
-    const free = [...ctx.emps.values()].filter((e) => e.active && !worked.has(e.id));
+    const free = [...ctx.emps.values()].filter((e) => e.active && !worked.has(e.id) && !(ctx.ocultarAux && soloAux(e)));
     const onLic = free.filter((e) => ctx.licDays.get(e.id)?.has(date));
     const rest = free.filter((e) => !onLic.includes(e));
     libresHtml = [...onLic, ...rest].map((e) => {

@@ -66,6 +66,15 @@ CREATE TABLE IF NOT EXISTS special_days (
     yearly         INTEGER NOT NULL DEFAULT 0
 );
 
+-- jornales de cada mes para los jornaleros (Soledad, Fabiana). Sin fila = lo que tiene en Empleados
+CREATE TABLE IF NOT EXISTS jornales_mes (
+    year        INTEGER NOT NULL,
+    month       INTEGER NOT NULL,
+    employee_id INTEGER NOT NULL REFERENCES employees(id),
+    dias        INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (year, month, employee_id)
+);
+
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL

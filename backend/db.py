@@ -30,6 +30,7 @@ DEFAULT_SETTINGS = {
         "libre_semanal": True,           # al menos 1 libre por semana
         "jornales_tope": True,           # el jornalero trabaja exactamente sus jornales
         "encargado_sin_tarde_finde": True,  # el encargado no hace tarde sábado ni domingo
+        "mostrar_auxiliares": True,      # desmarcado: los auxiliares no se ven ni se generan (los arma otra persona)
     },
     "staffing": {
         "T3": {"cajero": 1, "pistero": 1},
@@ -72,6 +73,18 @@ def init_schema(conn):
         conn.execute("ALTER TABLE employees ADD COLUMN jornalero INTEGER NOT NULL DEFAULT 0")
     if "jornal_dias" not in ecols:
         conn.execute("ALTER TABLE employees ADD COLUMN jornal_dias INTEGER NOT NULL DEFAULT 0")
+    if not conn.execute("SELECT 1 FROM settings WHERE key = 'jornales_mes_seeded'").fetchone():
+        # meses ya armados: cada jornalero queda con los días que trabaja en lo armado (no se pisan al cambiar Empleados)
+        # (los que están en "sólo lo necesario" siguen así)
+        meses = [r["ym"] for r in conn.execute("SELECT DISTINCT substr(date, 1, 7) AS ym FROM assignments")]
+        for e in conn.execute("SELECT id FROM employees WHERE jornalero = 1 AND jornal_dias > 0").fetchall():
+            for ym in meses:
+                n = conn.execute("SELECT COUNT(DISTINCT date) FROM assignments WHERE employee_id = ? AND substr(date, 1, 7) = ?",
+                                 (e["id"], ym)).fetchone()[0]
+                y, m = map(int, ym.split("-"))
+                conn.execute("INSERT OR IGNORE INTO jornales_mes(year, month, employee_id, dias) VALUES (?, ?, ?, ?)",
+                             (y, m, e["id"], n))
+        conn.execute("INSERT INTO settings(key, value) VALUES ('jornales_mes_seeded', 'true')")
     ucols = {r["name"] for r in conn.execute("PRAGMA table_info(users)")}
     if "employee_id" not in ucols:
         conn.execute("ALTER TABLE users ADD COLUMN employee_id INTEGER REFERENCES employees(id)")
@@ -200,6 +213,26 @@ def replace_assignments(conn, start, end, assignments):
 
 
 # ---------- meses ----------
+
+def get_jornales_mes(conn, year, month):
+    """{empleado: jornales} guardados para ese mes."""
+    return {r["employee_id"]: r["dias"] for r in
+            conn.execute("SELECT employee_id, dias FROM jornales_mes WHERE year = ? AND month = ?", (year, month))}
+
+
+def set_jornales_mes(conn, year, month, values):
+    for eid, dias in values.items():
+        conn.execute("INSERT OR REPLACE INTO jornales_mes(year, month, employee_id, dias) VALUES (?, ?, ?, ?)",
+                     (year, month, int(eid), max(0, min(31, int(dias or 0)))))
+    conn.commit()
+
+
+def employees_for_month(conn, year, month):
+    """Empleados con los jornales de ese mes (si el mes no tiene, los de Empleados)."""
+    jm = get_jornales_mes(conn, year, month)
+    return [{**e, "jornal_dias": jm[e["id"]], "jornal_mes": True} if e["jornalero"] and e["id"] in jm else e
+            for e in get_employees(conn)]
+
 
 def get_month_status(conn, year, month):
     r = conn.execute("SELECT status, updated_at FROM months WHERE year = ? AND month = ?", (year, month)).fetchone()

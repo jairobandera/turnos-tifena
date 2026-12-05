@@ -221,7 +221,7 @@ def test_encargado_sin_tardes_fin_de_semana(diciembre):
 
 def test_filtros_por_defecto_y_guardado(conn):
     s = db.get_settings(conn)
-    assert all(s["filtros"].values()) and len(s["filtros"]) == 7
+    assert all(s["filtros"].values()) and len(s["filtros"]) == 8
     db.save_settings(conn, {"filtros": {"encargado_sin_tarde_finde": False}})
     s = db.get_settings(conn)
     assert s["filtros"]["encargado_sin_tarde_finde"] is False and s["filtros"]["noche_bloque"] is True
@@ -234,3 +234,69 @@ def test_filtros_desmarcados_generan(conn):
     f, l = db.month_bounds(2026, 12)
     r = scheduler.generate(2026, 12, emps, db.get_assignments(conn, f - timedelta(days=20), l), lic, settings)
     assert r["ok"]
+
+
+def test_alineacion_bloques_con_dia_cerrado():
+    """Un día cerrado no corta el bloque de noches: nadie se corre un día."""
+    days = [f"d{i}" for i in range(12)]
+
+    def t0(seq, cerrados):
+        fixed = {t: w for t, w in enumerate(seq) if w}
+        return scheduler._alinear_bloques(days, fixed, {(days[t], "T3") for t in cerrados}, len(seq), 4)
+    assert t0(list("AAAA") + [None] + list("BBB"), [4]) == 4   # el cierre es el 1.er día del bloque de B
+    assert t0(list("AAA") + [None] + list("BBBB"), [3]) == 4   # el cierre completa el bloque de A
+    assert t0(list("AA") + [None] + list("A") + list("BB"), [2]) == 4   # cierre en medio del bloque
+    assert t0(list("AAAABB"), []) == 4
+
+
+def _bloques_de_noche(conn, desde, hasta, pos):
+    """Tandas de noche [(quién, largo)] contando las noches cerradas dentro de la tanda."""
+    a0, a1 = db.parse_date(desde), db.parse_date(hasta)
+    sp = rules.special_hours(a0, a1, rules.expand_closures(db.get_closures(conn), a0, a1))
+    who = {a["date"]: a["employee_id"] for a in db.get_assignments(conn, a0, a1) if a["shift"] == "T3" and a["position"] == pos}
+    runs = []
+    for d in db.date_range(a0, a1):
+        k = db.iso(d)
+        w = runs[-1][0] if runs and sp.get(k, {}).get("T3", "") is None else who.get(k)
+        if runs and runs[-1][0] == w:
+            runs[-1][1] += 1
+        else:
+            runs.append([w, 1])
+    return runs
+
+
+def test_diciembre_y_enero_noches_de_4_con_cierres(conn):
+    """Generar diciembre y después enero: con el 25/12 y el 01/01 cerrados, las noches siguen de a 4."""
+    emps, settings, lic = db.get_employees(conn), db.get_settings(conn), db.get_licenses(conn)
+    settings["tiempo_generador"] = 20
+    f, l = db.month_bounds(2026, 11)
+    r = scheduler.generate(2026, 11, emps, db.get_assignments(conn, f, l), lic, settings, desde="2026-11-30")
+    db.replace_assignments(conn, f, l, r["assignments"])
+    for y, m in ((2026, 12), (2027, 1)):
+        f, l = db.month_bounds(y, m)
+        cl = rules.expand_closures(db.get_closures(conn), f - timedelta(days=40), l + timedelta(days=1))
+        r = scheduler.generate(y, m, emps, db.get_assignments(conn, f - timedelta(days=31), l), lic, settings,
+                               closures=cl, mode="rehacer")
+        assert r["ok"]
+        db.replace_assignments(conn, f, l, r["assignments"])
+    for pos in ("cajero", "pistero"):
+        runs = _bloques_de_noche(conn, "2026-12-01", "2027-01-31", pos)
+        medio = runs[1:-1]   # la primera y la última tanda pueden estar cortadas por el rango
+        assert all(n == 4 for _, n in medio), (pos, runs)
+
+
+def test_auxiliares_ocultos_no_se_generan(conn):
+    emps, settings, lic = db.get_employees(conn), db.get_settings(conn), db.get_licenses(conn)
+    settings["tiempo_generador"] = 15
+    settings["filtros"]["mostrar_auxiliares"] = False
+    silvia = emp_id(conn, "Silvia")
+    a_mano = {"date": "2026-12-03", "shift": "T1", "position": "auxiliar", "employee_id": silvia, "ord": 0, "locked": False, "note": ""}
+    db.replace_assignments(conn, "2026-12-01", "2026-12-31", [a_mano])
+    f, l = db.month_bounds(2026, 12)
+    r = scheduler.generate(2026, 12, emps, db.get_assignments(conn, f - timedelta(days=20), l), lic, settings, mode="rehacer")
+    assert r["ok"]
+    aux = [a for a in r["assignments"] if a["position"] == "auxiliar"]
+    assert [(a["date"], a["employee_id"]) for a in aux] == [("2026-12-03", silvia)]   # sólo el cargado a mano
+    an = rules.analyze(2026, 12, r["assignments"], emps, lic, settings)
+    assert not [i for i in an["issues"] if "Auxiliar" in i["msg"]]
+    assert silvia not in {x["employee_id"] for x in an["report"]}

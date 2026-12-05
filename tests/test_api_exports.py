@@ -81,3 +81,36 @@ def test_reflow_pasa_a_limpieza_y_no_toca_dias_anteriores(client):
     assert sorted(key(a) for a in month if a["date"] < target["date"]) == sorted(key(a) for a in out["assignments"] if a["date"] < target["date"])
     assert out["faltantes"] == []
     assert "suggestions" in out["analysis"]
+
+
+def test_jornales_por_mes_no_se_pisan(client):
+    login(client)
+    soledad = emp_id(client.db, "Soledad")
+    for m, n in ((12, 14), (1, 12)):
+        y = 2026 if m == 12 else 2027
+        r = client.put("/api/admin/jornales", json={"year": y, "month": m, "jornales": {str(soledad): n}})
+        assert r.status_code == 200
+    # en Empleados queda otro número: no importa, cada mes tiene el suyo
+    client.db.execute("UPDATE employees SET jornal_dias = 9 WHERE id = ?", (soledad,))
+    client.db.commit()
+    def configurados(y, m):
+        an = client.get(f"/api/admin/month?year={y}&month={m}").get_json()["analysis"]
+        j = [j for g in an["balance"] for j in g["jornaleros"] if j["employee_id"] == soledad][0]
+        return j["configurados"], j["del_mes"]
+    assert configurados(2026, 12) == (14, True)
+    assert configurados(2027, 1) == (12, True)
+    assert configurados(2027, 2) == (9, False)   # mes sin número propio: el de Empleados
+
+
+def test_auxiliares_ocultos_en_publico_y_exportes(client):
+    login(client)
+    client.put("/api/admin/settings", json={"filtros": {"mostrar_auxiliares": False}})
+    r = client.get("/api/schedule?start=2026-11-16&end=2026-11-22").get_json()
+    assert r["assignments"] and not [a for a in r["assignments"] if a["position"] == "auxiliar"]
+    nombres = {e["name"] for e in client.get("/api/employees").get_json()}
+    assert "Silvia" not in nombres and "Soledad" in nombres
+    r = client.get("/api/admin/export/excel?start=2026-11-16&end=2026-11-22")
+    ws = load_workbook(BytesIO(r.data)).worksheets[0]
+    celdas = [c.value for row in ws.iter_rows() for c in row if isinstance(c.value, str)]
+    assert "AUXILIAR:" in celdas
+    assert not [v for v in celdas if v in ("SILVIA", "VALERIA", "FABIANA")]

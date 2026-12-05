@@ -60,7 +60,7 @@ async function load() {
       renderMyDays(dates, byDay, whoId, { licDays: S.licDays, unpublished, special: S.special });
     return;
   }
-  const ctx = { emps: S.emps, staffing: S.staffing, licDays: S.licDays, editable: false, highlight: whoId, special: S.special, extra: data.extra || {} };
+  const ctx = { emps: S.emps, staffing: S.staffing, ocultarAux: S.ocultarAux, licDays: S.licDays, editable: false, highlight: whoId, special: S.special, extra: data.extra || {} };
   content.innerHTML = dates
     .filter((d) => !(S.mode === "month" && unpublished.has(d)))
     .map((d) => renderDay(d, byDay.get(d) || [], { ...ctx, unpublished: unpublished.has(d) }))
@@ -94,7 +94,8 @@ function refreshViewToggle() {
 async function init() {
   const [emps, settings, licenses] = await Promise.all([API.get("/api/employees"), API.get("/api/settings"), API.get("/api/licenses")]);
   emps.forEach((e) => S.emps.set(e.id, e));
-  S.staffing = settings.staffing;
+  S.staffing = staffingVista(settings);
+  S.ocultarAux = auxOcultos(settings);
   S.licenses = licenses;
   S.licDays = licenseDaysMap(licenses);
   const who = $("#who");

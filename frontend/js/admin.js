@@ -95,7 +95,7 @@ async function loadMeta() {
   A.settings = settings;
   A.licenses = licenses;
   A.licDays = licenseDaysMap(licenses);
-  const opts = emps.filter((e) => e.active).map((e) => `<option value="${e.id}">${UI.esc(e.name)}</option>`).join("");
+  const opts = emps.filter((e) => e.active && !(auxOcultos(settings) && soloAux(e))).map((e) => `<option value="${e.id}">${UI.esc(e.name)}</option>`).join("");
   $("#hl").innerHTML = `<option value="">Resaltar empleado…</option>${opts}`;
   if (A.highlight) $("#hl").value = A.highlight;
   $("#lic-form [name=employee_id]").innerHTML = `<option value="">Elegí…</option>${emps.map((e) => `<option value="${e.id}">${UI.esc(e.name)}</option>`).join("")}`;
@@ -180,15 +180,8 @@ function renderTurnos(keepScroll) {
     alerts += `<details class="alert"><summary><b>${general.length} aviso(s) del mes</b> (libres, horas de 4)</summary><ul style="margin:6px 0 0;padding-left:18px">${general.map((i) => `<li>${UI.esc(i.msg)}</li>`).join("")}</ul></details>`;
   }
   $("#m-alerts").innerHTML = alerts;
-  $$("[data-jornal-sim]").forEach((b) => {
-    b.onclick = () => {
-      const eid = Number(b.dataset.jornalSim);
-      const n = A.jornalPlan[eid];
-      const [first, last] = D.monthBounds(A.year, A.month);
-      const t = D.today();
-      const desde = t > D.iso(first) && t <= D.iso(last) ? t : D.iso(first);
-      simulateRegen(desde, `${A.emps.get(eid).name} con ${n} jornales este mes`, { [eid]: n });
-    };
+  $$("[data-jornal-save]").forEach((b) => {
+    b.onclick = () => saveJornalesMes(Number(b.dataset.jornalSave));
   });
 
   // pestañas de semana
@@ -212,7 +205,7 @@ function renderTurnos(keepScroll) {
     if (!byDay.has(a.date)) byDay.set(a.date, []);
     byDay.get(a.date).push(a);
   });
-  const ctx = { emps: A.emps, staffing: A.settings.staffing, licDays: A.licDays, editable: true, highlight: A.highlight, issues,
+  const ctx = { emps: A.emps, staffing: staffingVista(A.settings), ocultarAux: auxOcultos(A.settings), licDays: A.licDays, editable: true, highlight: A.highlight, issues,
     special: (A.analysis && A.analysis.special) || {},
     extra: (A.analysis && A.analysis.extra) || {},
     canTask: A.me && canTask(A.me.employee_id) };
@@ -318,7 +311,7 @@ function pickEmployee(date, shift, pos, replaceIdx = null) {
   const dayAs = A.assignments.filter((a) => a.date === date);
   const working = new Map(dayAs.map((a) => [a.employee_id, a]));
   const groups = { principal: [], suplente: [], otro: [], trabajando: [], licencia: [] };
-  for (const e of A.empList.filter((x) => x.active)) {
+  for (const e of A.empList.filter((x) => x.active && !(auxOcultos(A.settings) && soloAux(x)))) {
     if (A.licDays.get(e.id)?.has(date)) groups.licencia.push(e);
     else if (working.has(e.id)) groups.trabajando.push(e);
     else if (pos === TASK) { if (canTask(e.id)) groups.principal.push(e); }
@@ -387,7 +380,7 @@ function askTask(current, done) {
 function chipMenu(idx) {
   const a = A.assignments[idx];
   const emp = A.emps.get(a.employee_id);
-  const staffing = A.settings.staffing;
+  const staffing = staffingVista(A.settings);
   const moves = [];
   for (const s of SHIFTS) {
     for (const p of POSITIONS) {
@@ -592,8 +585,8 @@ async function checkNextMonthLicenses() {
 /** Aviso con la cuenta del mes: cuántos jornales necesita cada jornalero (Soledad, Fabiana) para que den los turnos. */
 function jornalesAlert() {
   const bal = (A.analysis && A.analysis.balance) || [];
+  const mes = D.MONTHS[A.month - 1].toLowerCase();
   let html = "";
-  A.jornalPlan = {};
   for (const g of bal) {
     if (!g.jornaleros.length && !g.faltan && !g.sobran) continue;
     const j = g.jornaleros[0];
@@ -608,23 +601,38 @@ function jornalesAlert() {
     } else if (g.sobran) {
       html += `<div class="alert">📋 Este mes sobra gente en ${g.label}: ${UI.esc(j.name)} no hace falta (0 jornales) y aun así sobran ${g.sobran} turnos, que quedan como libres de más (o Maycol en Otros servicios, a mano). ${cuenta}</div>`;
     }
-    // jornalero en "sólo lo necesario" (ej. Fabiana): ya cubre solo, no hace falta sugerir
-    if (g.faltan <= j.max && j.configurados && need !== j.configurados) {
-      A.jornalPlan[j.employee_id] = need;
-      const jj = `${need} jornal${need === 1 ? "" : "es"}`;
-      html += `<div class="alert info suggest-alert">📋 Para que den los turnos, <b>${UI.esc(j.name)}</b> debería hacer <b>${jj}</b> (${need * 8} horas) este mes (tiene configurados ${j.configurados}). ${cuenta}
-        <button class="btn small" data-jornal-sim="${j.employee_id}">🔎 Simular con ${jj}</button></div>`;
-    }
+    // jornales de este mes (cada mes guarda el suyo; vacío o 0 = sólo lo necesario)
+    const ok = j.configurados === need || !j.configurados;   // vacío = sólo lo necesario: el generador usa los que hagan falta
+    const rec = `${need} jornal${need === 1 ? "" : "es"}`;
+    html += `<div class="alert ${ok ? "ok" : "info"} jornal-mes">📋 Jornales de <b>${UI.esc(j.name)}</b> en ${mes}:
+      <input class="input" type="number" min="0" max="31" data-jornal-mes="${j.employee_id}" value="${j.configurados || ""}" placeholder="lo necesario" style="width:110px;min-height:32px;padding:4px 6px">
+      <button class="btn small" data-jornal-save="${j.employee_id}">💾 Guardar</button>
+      ${!j.configurados ? `✔ sólo lo necesario (la cuenta da ${rec})` : ok ? "✔ coincide con lo que recomienda la app" : `La app recomienda <b>${rec}</b> (${need * 8} horas).`}
+      ${j.del_mes ? "" : `<small class="muted">(todavía no tiene número propio: usa el de Empleados)</small>`} ${ok ? "" : cuenta}</div>`;
   }
   return html;
 }
 
-async function simulateRegen(desde, label, jornales) {
+/** Guarda los jornales de este mes para un jornalero (no toca los de otros meses ni los de Empleados). */
+async function saveJornalesMes(eid) {
+  const inp = $(`[data-jornal-mes="${eid}"]`);
+  const n = Math.max(0, Math.min(31, Number(inp.value || 0)));
+  try {
+    await API.put("/api/admin/jornales", { year: A.year, month: A.month, jornales: { [eid]: n } });
+    A.analysis = await API.post("/api/admin/analyze", { year: A.year, month: A.month, assignments: A.assignments.map(({ _i, ...x }) => x) });
+  } catch (err) {
+    return UI.toast("No se pudo guardar: " + err.message, 5000);
+  }
+  renderTurnos(true);
+  UI.toast(`Guardado: ${A.emps.get(eid).name} con ${n || "los necesarios"} jornales en ${D.MONTHS[A.month - 1]}. Volvé a generar para aplicarlo.`, 5000);
+}
+
+async function simulateRegen(desde, label) {
   const stop = UI.busy(`Simulando desde el ${D.dm(D.parse(desde))}…`, A.settings.tiempo_generador || 25);
   let r;
   try {
     const clean = A.assignments.map(({ _i, ...x }) => x);
-    r = await API.post("/api/admin/generate", { year: A.year, month: A.month, desde, mode: "rehacer", assignments: clean, jornales });
+    r = await API.post("/api/admin/generate", { year: A.year, month: A.month, desde, mode: "rehacer", assignments: clean });
   } catch (err) {
     stop();
     return UI.toast("No se pudo simular: " + err.message, 5000);
@@ -695,7 +703,7 @@ function showPreview(fromDate, r, label) {
   const weeks = D.weeksOfMonth(A.year, A.month).filter((w) => w.days[w.days.length - 1] >= fromDate);
   const byDay = new Map();
   for (const x of r.assignments) { if (!byDay.has(x.date)) byDay.set(x.date, []); byDay.get(x.date).push(x); }
-  const ctx = { emps: A.emps, staffing: A.settings.staffing, licDays: A.licDays, editable: false, highlight: A.highlight, changed,
+  const ctx = { emps: A.emps, staffing: staffingVista(A.settings), ocultarAux: auxOcultos(A.settings), licDays: A.licDays, editable: false, highlight: A.highlight, changed,
     special: r.analysis.special || {}, extra: r.analysis.extra || {} };
   const [, last] = D.monthBounds(A.year, A.month);
   const html = `<h3>🔎 Simulación</h3>
@@ -1053,10 +1061,10 @@ function renderEmployees() {
       <td class="num"><input type="checkbox" data-enc ${e && e.positions[TASK] ? "checked" : ""} style="width:20px;height:20px" title="Encargado: puede asignarse otras tareas"></td>
       <td style="white-space:nowrap">${SHIFTS.map((s) => `<label title="${s.name}" style="margin-right:6px;font-size:13px"><input type="checkbox" data-shift="${s.key}" ${!e || (e.shifts || []).includes(s.key) ? "checked" : ""}> ${s.name[0]}</label>`).join("")}</td>
       <td style="white-space:nowrap"><input type="checkbox" data-jornal ${e && e.jornalero ? "checked" : ""} style="width:20px;height:20px;vertical-align:middle" title="Jornalero: cubre a los demás, sin tope de libres">
-        <input class="input" type="number" min="0" max="31" data-jdias value="${e && e.jornal_dias ? e.jornal_dias : ""}" placeholder="días" title="Días por mes (vacío = sólo lo necesario)" style="width:72px;min-height:32px;padding:4px 6px"></td>
+        <input class="input" type="number" min="0" max="31" data-jdias value="${e && e.jornal_dias ? e.jornal_dias : ""}" placeholder="días" title="Jornales por defecto para los meses nuevos (vacío = sólo lo necesario). Cada mes guarda los suyos en la pestaña Turnos." style="width:72px;min-height:32px;padding:4px 6px"></td>
       <td class="num"><input type="checkbox" data-active ${!e || e.active ? "checked" : ""} style="width:20px;height:20px"></td>
       <td><button class="btn small primary" data-save>${e ? "Guardar" : "Agregar"}</button></td></tr>`;
-  $("#emp-table").innerHTML = `<table class="grid"><thead><tr><th>Nombre</th>${POSITIONS.map((p) => `<th>${POS_NAME[p]}</th>`).join("")}<th class="num">Encargado</th><th>Turnos<br><small>N · M · T</small></th><th>Jornalero<br><small>días/mes</small></th><th class="num">Activo</th><th></th></tr></thead>
+  $("#emp-table").innerHTML = `<table class="grid"><thead><tr><th>Nombre</th>${POSITIONS.map((p) => `<th>${POS_NAME[p]}</th>`).join("")}<th class="num">Encargado</th><th>Turnos<br><small>N · M · T</small></th><th>Jornalero<br><small>días/mes por defecto</small></th><th class="num">Activo</th><th></th></tr></thead>
     <tbody>${A.empList.map(row).join("")}${row(null)}</tbody></table>`;
   $("#emp-table").onclick = async (ev) => {
     const b = ev.target.closest("[data-save]");
@@ -1223,6 +1231,7 @@ async function renderConfig() {
         ? "Guardado. Para que se aplique, volvé a generar el mes (Generar → Rehacer desde la fecha)."
         : "Configuración guardada ✔", 5000);
       setDirty(false);
+      if (auxOcultos(A.settings) !== (JSON.parse(prevF).mostrar_auxiliares === false)) await loadMeta();   // lista de "Resaltar"
       scheduleAnalyze();
     } catch (err) {
       UI.toast(err.message, 4000);

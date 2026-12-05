@@ -9,7 +9,8 @@ from datetime import timedelta
 from ortools.sat.python import cp_model
 
 from db import iso, parse_date, date_range, month_bounds, license_days
-from rules import NEXT_SHIFT, POS_NAME, SHIFT_NAME, fmt_day, libres_target, special_hours, closed_days, staffing_for
+from rules import NEXT_SHIFT, POS_NAME, SHIFT_NAME, fmt_day, libres_target, special_hours, closed_days, staffing_for, \
+    mostrar_auxiliares, solo_auxiliar
 
 SH = ["T3", "T1", "T2"]          # orden cronológico dentro del día
 HISTORY_DAYS = 31          # se mira el mes anterior completo (rueda de noches, ciclos, horas de 4)
@@ -75,6 +76,16 @@ def generate(year, month, employees, assignments, licenses, settings, desde=None
     mode='rehacer'  : rehace todos los días >= desde, manteniendo las asignaciones con candado."""
     first, last = month_bounds(year, month)
     desde = max(parse_date(desde), first) if desde else first
+    # auxiliares ocultos: no se arman (los hace otra persona a mano); los que ya están cargados quedan como están
+    aux_ocultos = not mostrar_auxiliares(settings)
+    aux_prev = []
+    if aux_ocultos:
+        settings = {**settings, "staffing": {s: {p: n for p, n in need.items() if p != "auxiliar"}
+                                             for s, need in settings["staffing"].items()}}
+        solo_aux = {e["id"] for e in employees if solo_auxiliar(e)}
+        employees = [e for e in employees if e["id"] not in solo_aux]
+        aux_prev = [dict(a) for a in assignments if a["position"] == "auxiliar"]
+        assignments = [a for a in assignments if a["position"] != "auxiliar"]
     by_day = defaultdict(list)
     for a in assignments:
         by_day[a["date"]].append(a)
@@ -104,6 +115,7 @@ def generate(year, month, employees, assignments, licenses, settings, desde=None
                                                   extras or {}, fix_days)
             if not res.get("reparados") and not res["equilibrados"]:
                 return {"ok": False, "msg": "No hay días vacíos, puestos sin cubrir ni libres para emparejar desde esa fecha."}
+            res["assignments"] += [a for a in aux_prev if a["date"] in month_days]
             return res
         return {"ok": False, "msg": "No hay días vacíos para generar desde esa fecha."}
     free_set = set(free)
@@ -194,6 +206,11 @@ def generate(year, month, employees, assignments, licenses, settings, desde=None
     # repaso de equilibrio: quien trabajó un libre suyo y quien tiene libres de más se intercambian turnos
     result["equilibrados"] = _balance_libres(result, year, month, hist, emps, licenses, settings, closures,
                                              extras or {}, fix_days)
+    if aux_prev:
+        # los auxiliares cargados a mano vuelven tal cual (quien ya trabaja ese turno en otro puesto, se queda en ése)
+        ocupado = {(a["employee_id"], a["date"]) for a in result["assignments"]}
+        result["assignments"] += [a for a in aux_prev if a["date"] in month_days
+                                  and (a["employee_id"], a["date"]) not in ocupado]
     return result
 
 
@@ -326,13 +343,9 @@ def _plan_pistero_nights(emps, days, free_set, by_day, locked, lic, closed_shift
     for a in locked:
         if a["shift"] == "T3" and a["position"] == "pistero" and a["date"] in idx:
             fixed_who[idx[a["date"]]] = a["employee_id"]
-    # alineación: último comienzo de bloque antes del primer día a armar
+    # alineación: último comienzo de bloque antes del primer día a armar (los días cerrados cuentan)
     first_free = next((t for t, d in enumerate(days) if d in free_set), 0)
-    t0 = first_free
-    for t in range(first_free - 1, -1, -1):
-        if t in fixed_who and fixed_who.get(t - 1) != fixed_who[t]:
-            t0 = t
-            break
+    t0 = _alinear_bloques(days, fixed_who, closed_shift, first_free, B)
     last_night = {}
     for t, eid in fixed_who.items():
         if t < first_free:
@@ -368,6 +381,44 @@ def _plan_pistero_nights(emps, days, free_set, by_day, locked, lic, closed_shift
     return plan, force_off
 
 
+def _alinear_bloques(days, fixed_who, closed_shift, first_free, B):
+    """Día en que empezó el último bloque de noches antes de first_free.
+    Una noche cerrada (25/12, 01/01) no corta el bloque: es un día más del bloque de quien le tocaba.
+    Se la queda quien venía haciendo la noche hasta completar sus B días; si ya los tenía, es el
+    primer día del bloque siguiente. Así nadie se corre un día por un cierre."""
+    closed = lambda t: (days[t], "T3") in closed_shift
+
+    def run_start(t):
+        """Primer día (de noche hecha) de la tanda de la persona que tiene la noche t, saltando cierres."""
+        who, k = fixed_who[t], t
+        j = t - 1
+        while j >= 0:
+            if fixed_who.get(j) == who:
+                k = j
+            elif not closed(j):
+                break
+            j -= 1
+        return k
+
+    last = next((t for t in range(first_free - 1, -1, -1) if t in fixed_who), None)
+    if last is None:
+        return first_free
+    s = run_start(last)
+    # días cerrados justo antes de la tanda
+    g, q = 0, s - 1
+    while q >= 0 and q not in fixed_who and closed(q):
+        g += 1
+        q -= 1
+    if not g:
+        return s
+    if q < 0 or q not in fixed_who:
+        return s
+    # la tanda anterior (con sus cierres internos) se queda con los cierres que le falten para completar B
+    prev_len = q - run_start(q) + 1
+    absorbe = min(g, (B - prev_len % B) % B)
+    return s - (g - absorbe)
+
+
 def _pistero_night_blocks(m, pen, x, emps, days, free_set, by_day, lic, closed_shift, B, night_pistero, in_rueda,
                           ws=None, rueda=True, libre_post=True):
     """Las noches de pistero van en bloques fijos de B días seguidos (continuando los del mes anterior):
@@ -385,11 +436,7 @@ def _pistero_night_blocks(m, pen, x, emps, days, free_set, by_day, lic, closed_s
                     fixed_who[t] = a["employee_id"]
     # alineación de los bloques: el último comienzo de bloque antes del primer día a armar
     first_free = next((t for t, d in enumerate(days) if d in free_set), 0)
-    t0 = first_free
-    for t in range(first_free - 1, -1, -1):
-        if t in fixed_who and fixed_who.get(t - 1) != fixed_who[t]:
-            t0 = t
-            break
+    t0 = _alinear_bloques(days, fixed_who, closed_shift, first_free, B)
     block_of = lambda t: (t - t0) // B
     blocks = sorted({block_of(t) for t, d in enumerate(days) if d in free_set})
     by_eid = {emps[ei]["id"]: ei for ei in pool}
@@ -691,8 +738,22 @@ def _solve(strict, emps, staffing, locked, days, free_set, by_day, lic, B, max_h
             prevfull_before = prevfull
             if rot:
                 c = m.NewIntVar(0, B, "")
-                m.Add(c == prevc).OnlyEnforceIf(o)
-                m.Add(c == 1).OnlyEnforceIf(switch)
+                if d in closed_d:
+                    # estación cerrada: si venía de noche sin completar el bloque, el cierre cuenta como una noche más
+                    sigue = m.NewBoolVar("")
+                    m.AddBoolAnd([prevL[SH.index("T3")], prevfull.Not()]).OnlyEnforceIf(sigue)
+                    m.AddBoolOr([prevL[SH.index("T3")].Not(), prevfull]).OnlyEnforceIf(sigue.Not())
+                    m.Add(c == prevc + 1).OnlyEnforceIf(sigue)
+                    m.Add(c == prevc).OnlyEnforceIf([o, sigue.Not()])
+                else:
+                    m.Add(c == prevc).OnlyEnforceIf(o)
+                if t > 0 and days[t - 1] in closed_d:
+                    # entra a la noche justo después de un cierre: el cierre puede haber sido el 1.er día de su bloque
+                    m.Add(c >= 1).OnlyEnforceIf(switch)
+                    m.Add(c <= 2).OnlyEnforceIf([switch, wv["T3"]])
+                    m.Add(c == 1).OnlyEnforceIf([switch, wv["T3"].Not()])
+                else:
+                    m.Add(c == 1).OnlyEnforceIf(switch)
                 ext = m.NewBoolVar("")
                 m.AddImplication(ext, same)
                 m.AddImplication(ext, prevfull)
@@ -719,7 +780,7 @@ def _solve(strict, emps, staffing, locked, days, free_set, by_day, lic, B, max_h
                 prevc, prevfull = c, full
             elif is_free and not phase_mode:
                 pen.append((W_SWITCH_FIJO, switch))
-            if rot and is_free and on("sin_libre_en_noche"):
+            if rot and is_free and on("sin_libre_en_noche") and d not in closed_d:
                 # en la noche nadie tiene libre: libre después de una noche sin haber completado el bloque
                 gap = m.NewBoolVar("")
                 m.Add(gap >= o + prevL[SH.index("T3")] + (1 - prevfull_before) - 2)

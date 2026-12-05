@@ -93,7 +93,7 @@ def month_closures(c, year, month):
 
 
 def analysis(c, year, month, assignments):
-    emps, settings, lics = db.get_employees(c), db.get_settings(c), db.get_licenses(c)
+    emps, settings, lics = db.employees_for_month(c, year, month), db.get_settings(c), db.get_licenses(c)
     extras = month_extras(c, year, month)
     res = rules.analyze(year, month, assignments, emps, lics, settings, month_closures(c, year, month), extras)
     # "otras tareas" sólo se sugieren al encargado logueado, para sí mismo
@@ -127,7 +127,8 @@ def page_admin():
 @app.get("/api/employees")
 def api_employees():
     c = conn()
-    return jsonify([e for e in db.get_employees(c) if e["active"]])
+    ocultos = not rules.mostrar_auxiliares(db.get_settings(c))
+    return jsonify([e for e in db.get_employees(c) if e["active"] and not (ocultos and rules.solo_auxiliar(e))])
 
 
 @app.get("/api/settings")
@@ -150,8 +151,9 @@ def api_schedule():
     if not start or not end:
         return bad("Faltan fechas")
     pub = db.published_months(c)
+    ocultos = not rules.mostrar_auxiliares(db.get_settings(c))
     rows = [a for a in db.get_assignments(c, start, end)
-            if (int(a["date"][:4]), int(a["date"][5:7])) in pub]
+            if (int(a["date"][:4]), int(a["date"][5:7])) in pub and not (ocultos and a["position"] == "auxiliar")]
     published_days = [db.iso(d) for d in db.date_range(start, end) if (d.year, d.month) in pub]
     return jsonify({"assignments": rows, "published_days": published_days,
                     "special": rules.special_hours(start, end, closures(c, start, end)),
@@ -247,8 +249,34 @@ def admin_save_month():
         return bad(str(e), 403)
     db.replace_assignments(c, first, last, data.get("assignments", []))
     db.set_month_status(c, year, month)
+    congelar_jornales(c, year, month)
     st = db.get_month_status(c, year, month)
     return jsonify({"ok": True, **st, "analysis": analysis(c, year, month, with_history(c, year, month))})
+
+
+def congelar_jornales(c, year, month):
+    """Al guardar un mes, los jornaleros que no tienen jornales propios de ese mes se quedan con los de Empleados:
+    así, si después se cambian para otro mes, éste no se pisa."""
+    jm = db.get_jornales_mes(c, year, month)
+    faltan = {e["id"]: e["jornal_dias"] for e in db.get_employees(c) if e["jornalero"] and e["id"] not in jm}
+    if faltan:
+        db.set_jornales_mes(c, year, month, faltan)
+
+
+@app.put("/api/admin/jornales")
+@admin_required
+def admin_jornales():
+    """Jornales de un mes: {year, month, jornales: {empleado: días}}."""
+    c = conn()
+    data = request.get_json(force=True)
+    year, month = month_args(data)
+    jornaleros = {e["id"] for e in db.get_employees(c) if e["jornalero"]}
+    vals = {int(k): int(v or 0) for k, v in (data.get("jornales") or {}).items() if int(k) in jornaleros}
+    if not vals:
+        return bad("No hay jornaleros para guardar")
+    db.set_jornales_mes(c, year, month, vals)
+    return jsonify({"ok": True, "jornales_mes": db.get_jornales_mes(c, year, month),
+                    "analysis": analysis(c, year, month, with_history(c, year, month))})
 
 
 @app.post("/api/admin/month/status")
@@ -284,9 +312,9 @@ def admin_generate():
         return bad("Modo inválido")
     current = data.get("assignments")
     assigns = with_history(c, year, month, current)
-    res = scheduler.generate(year, month, db.get_employees(c), assigns, db.get_licenses(c), db.get_settings(c),
-                             desde=data.get("desde"), mode=mode, closures=month_closures(c, year, month),
-                             extras=month_extras(c, year, month), jornales=data.get("jornales"))
+    res = scheduler.generate(year, month, db.employees_for_month(c, year, month), assigns, db.get_licenses(c),
+                             db.get_settings(c), desde=data.get("desde"), mode=mode,
+                             closures=month_closures(c, year, month), extras=month_extras(c, year, month))
     if not res["ok"]:
         return bad(res["msg"], 422)
     res["analysis"] = analysis(c, year, month, with_history(c, year, month, res["assignments"]))
@@ -317,7 +345,7 @@ def admin_reflow():
             return bad("Puesto inválido para ese turno")
         target["position"] = to
     target["locked"] = True
-    res = scheduler.generate(year, month, db.get_employees(c), with_history(c, year, month, current),
+    res = scheduler.generate(year, month, db.employees_for_month(c, year, month), with_history(c, year, month, current),
                              db.get_licenses(c), db.get_settings(c), desde=day, mode="rehacer",
                              closures=month_closures(c, year, month), extras=month_extras(c, year, month))
     if not res["ok"]:
@@ -617,7 +645,12 @@ def admin_export(fmt):
     wk_end = e + timedelta(days=6 - e.weekday())
     assigns = db.get_assignments(c, wk_start, wk_end)
     es_mes = s.day == 1 and e == db.month_bounds(s.year, s.month)[1]
-    weeks = build_weeks(s, e, assigns, db.get_employees(c), db.get_licenses(c), db.get_settings(c)["staffing"],
+    settings, emps = db.get_settings(c), db.get_employees(c)
+    if not rules.mostrar_auxiliares(settings):
+        # auxiliares ocultos: la fila "AUXILIAR:" queda vacía y no aparecen en libres
+        assigns = [a for a in assigns if a["position"] != "auxiliar"]
+        emps = [x for x in emps if not rules.solo_auxiliar(x)]
+    weeks = build_weeks(s, e, assigns, emps, db.get_licenses(c), settings["staffing"],
                         closures(c, wk_start - timedelta(days=1), wk_end + timedelta(days=1)),
                         extras_for(c, wk_start, wk_end), solo_rango=es_mes)
     if es_mes:

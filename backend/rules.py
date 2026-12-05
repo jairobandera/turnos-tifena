@@ -47,6 +47,27 @@ def license_conflicts(year, month, assignments, employees, licenses, today):
     return out
 
 
+def mostrar_auxiliares(settings):
+    return bool((settings.get("filtros") or {}).get("mostrar_auxiliares", True))
+
+
+def solo_auxiliar(e):
+    """Empleado que sólo hace auxiliar (Silvia, Valeria, Fabiana)."""
+    lv = {p for p, l in e["positions"].items() if l in ("principal", "suplente")}
+    return bool(lv) and lv <= {"auxiliar"}
+
+
+def sin_auxiliares(settings, employees, assignments):
+    """Con los auxiliares ocultos (los arma otra persona a mano): dotación sin auxiliar,
+    sin los que sólo hacen auxiliar y sin los turnos de auxiliar. Con la casilla marcada, todo igual."""
+    if mostrar_auxiliares(settings):
+        return settings, employees, assignments
+    solo = {e["id"] for e in employees if solo_auxiliar(e)}
+    staffing = {s: {p: n for p, n in need.items() if p != "auxiliar"} for s, need in settings["staffing"].items()}
+    return ({**settings, "staffing": staffing}, [e for e in employees if e["id"] not in solo],
+            [a for a in assignments if a["position"] != "auxiliar"])
+
+
 def suggest(year, month, assignments, employees, settings, today, only_encargado=None, licenses=(),
             extras=None, report=None):
     """Sugiere días (de hoy en adelante) en que conviene pasar a alguien a su puesto "ocasional"
@@ -55,6 +76,12 @@ def suggest(year, month, assignments, employees, settings, today, only_encargado
     Prioridad 3: falta gente en el puesto ocasional en su mismo turno.
     Prioridad 2: hay un refuerzo en su mismo turno que sabe hacer su puesto (cambio sin dejar huecos).
     """
+    if not mostrar_auxiliares(settings):
+        settings, employees, assignments = sin_auxiliares(settings, employees, assignments)
+        report = [r for r in (report or []) if r["employee_id"] in {e["id"] for e in employees}]
+        out = suggest(year, month, assignments, employees, {**settings, "filtros": {"mostrar_auxiliares": True}}, today,
+                      only_encargado, licenses, extras, report)
+        return [x for x in out if x.get("to_position") != "auxiliar"]
     first, last = month_bounds(year, month)
     start = max(first, parse_date(today))
     staffing = settings["staffing"]
@@ -340,6 +367,7 @@ def staffing_balance(year, month, employees, licenses, settings, closures=(), ex
             avail = [d for d in open_days if d not in lic.get(e["id"], ())]
             if e.get("jornalero"):
                 jornaleros.append({"employee_id": e["id"], "name": e["name"], "configurados": int(e.get("jornal_dias") or 0),
+                                   "del_mes": bool(e.get("jornal_mes")),
                                    "max": len(avail)})
                 continue
             target = libres_target(int(settings.get("libres_objetivo", 6)), len(avail), len(open_days))
@@ -415,6 +443,7 @@ def analyze(year, month, assignments, employees, licenses, settings, closures=()
 
     `assignments` puede incluir días anteriores al mes (historial) para evaluar continuidad.
     """
+    settings, employees, assignments = sin_auxiliares(settings, employees, assignments)
     first, last = month_bounds(year, month)
     m_start, m_end = iso(first), iso(last)
     month_days = [iso(d) for d in date_range(first, last)]
