@@ -441,9 +441,9 @@ def _fases_cajeros(emps, days, free_set, by_day, closed_shift, B):
         ini = fin
         while ini - 1 >= 0 and (noche(ini - 1) or (closed(ini - 1) and ini - 2 >= 0 and noche(ini - 2))):
             ini -= 1
-        # ¿la tanda sigue hasta el primer día a armar (cerrados en el medio cuentan)?
+        # ¿la tanda sigue hasta el primer día a armar (cerrados o días sin armar en el medio no la cortan)?
         t = fin + 1
-        while t < first_free and closed(t):
+        while t < first_free and (closed(t) or not by_day.get(days[t])):
             t += 1
         if t >= first_free:
             inicio = ini   # bloque en curso: empezó en ini
