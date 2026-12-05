@@ -314,11 +314,40 @@ def admin_generate():
     assigns = with_history(c, year, month, current)
     res = scheduler.generate(year, month, db.employees_for_month(c, year, month), assigns, db.get_licenses(c),
                              db.get_settings(c), desde=data.get("desde"), mode=mode,
-                             closures=month_closures(c, year, month), extras=month_extras(c, year, month))
+                             closures=month_closures(c, year, month), extras=month_extras(c, year, month),
+                             arranque=data.get("arranque") or None)
     if not res["ok"]:
         return bad(res["msg"], 422)
     res["analysis"] = analysis(c, year, month, with_history(c, year, month, res["assignments"]))
     return jsonify(res)
+
+
+@app.post("/api/admin/arranque")
+@admin_required
+def admin_arranque():
+    """Antes de generar: si en la semana anterior al primer día a armar falta la noche (mes anterior vacío o
+    incompleto), hay que preguntar quién está en la noche y cuántas noches le faltan."""
+    c = conn()
+    data = request.get_json(force=True)
+    year, month = month_args(data)
+    mode = data.get("mode", "completar")
+    assigns = with_history(c, year, month, data.get("assignments"))
+    if mode == "rehacer" and data.get("desde"):
+        assigns = [a for a in assigns if a["date"] < data["desde"]]
+    cl = month_closures(c, year, month)
+    inicio = scheduler.primer_dia_libre(year, month, [a for a in assigns if a["date"] >= db.iso(db.month_bounds(year, month)[0])],
+                                        data.get("desde"), mode, cl)
+    if not inicio:
+        return jsonify({"necesita": False})
+    emps = db.get_employees(c)
+    orden = scheduler.orden_noche(db.get_settings(c), emps)
+    by_id = {e["id"]: e for e in emps}
+    return jsonify({
+        "necesita": scheduler.falta_arranque(assigns, inicio, cl),
+        "inicio": inicio,
+        "cajeros": [{"id": i, "name": by_id[i]["name"]} for i in orden],
+        "pisteros": [{"id": e["id"], "name": e["name"]} for e in emps if e["active"] and scheduler.pistero_de_noche(e)],
+    })
 
 
 @app.post("/api/admin/reflow")
@@ -555,6 +584,8 @@ def admin_settings():
         clean["cajeros_estrictos"] = bool(data["cajeros_estrictos"])
     if "encargado_fuera" in data:
         clean["encargado_fuera"] = bool(data["encargado_fuera"])
+    if isinstance(data.get("orden_noche"), list):
+        clean["orden_noche"] = [int(i) for i in data["orden_noche"] if str(i).isdigit()]
     if isinstance(data.get("filtros"), dict):
         base = db.get_settings(c)["filtros"]
         clean["filtros"] = {k: bool(data["filtros"].get(k, v)) for k, v in base.items()}

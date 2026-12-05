@@ -114,3 +114,15 @@ def test_auxiliares_ocultos_en_publico_y_exportes(client):
     celdas = [c.value for row in ws.iter_rows() for c in row if isinstance(c.value, str)]
     assert "AUXILIAR:" in celdas
     assert not [v for v in celdas if v in ("SILVIA", "VALERIA", "FABIANA")]
+
+
+def test_arranque_solo_si_falta_la_semana_anterior(client):
+    login(client)
+    # noviembre trae las planillas del 16 al 29: el 30/11 falta -> para diciembre hay que preguntar
+    r = client.post("/api/admin/arranque", json={"year": 2026, "month": 12, "mode": "completar"}).get_json()
+    assert r["necesita"] is True and r["inicio"] == "2026-12-01"
+    assert [c["name"] for c in r["cajeros"]] == ["Jairo", "Fabricio", "Guillermo"]
+    assert "Elias" in [p["name"] for p in r["pisteros"]]
+    # generando desde el 25/11 (la semana anterior está completa) no hace falta
+    r = client.post("/api/admin/arranque", json={"year": 2026, "month": 11, "mode": "rehacer", "desde": "2026-11-25"}).get_json()
+    assert r["necesita"] is False

@@ -142,6 +142,8 @@
               <label class="field">Máximo de días seguidos sin libre<input type="number" min="1" name="max_dias_seguidos"></label>
               <label class="field">Tiempo máximo del generador (segundos)<input type="number" min="5" max="120" name="tiempo_generador"></label>
               <label class="field wide" style="flex-direction:row;align-items:center;gap:8px;color:var(--ink)"><input type="checkbox" name="cajeros_estrictos" style="width:20px;height:20px"> Cajeros principales sí o sí en bloques completos (Mañana → Noche → Tarde)</label>
+              <div class="field wide">Orden de la noche de los cajeros<span id="orden-noche"></span>
+                <small class="muted">El que está de mañana es el próximo en entrar a la noche. Ej. Jairo → Fabricio → Guillermo: con Fabricio de noche, Guillermo está de mañana y Jairo de tarde. Se usa cuando el mes anterior está vacío y tenés que decir quién arranca en la noche.</small></div>
               <label class="field wide" style="flex-direction:row;align-items:center;gap:8px;color:var(--ink)"><input type="checkbox" name="encargado_fuera" style="width:20px;height:20px">
                 <span>Encargado fuera de planilla: al generar, sus días de trabajo quedan como <b>Otros servicios</b> y no ocupa puesto (si hace falta, se pone a mano en pista)</span></label>
             </div>

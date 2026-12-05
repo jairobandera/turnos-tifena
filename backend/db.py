@@ -21,6 +21,7 @@ DEFAULT_SETTINGS = {
     "max_dias_seguidos": 6,
     "tiempo_generador": 45,
     "encargado_fuera": False,   # el encargado no entra en la planilla: queda en "Otros servicios"
+    "orden_noche": [],          # ids de los cajeros titulares en el orden en que pasan por la noche (vacío = Jairo, Fabricio, Guillermo)
     # filtros del generador: cada regla se puede apagar desde Configuración
     "filtros": {
         "noche_bloque": True,            # noches en bloque de 4 con la misma persona

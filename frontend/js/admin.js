@@ -742,6 +742,44 @@ function showPreview(fromDate, r, label) {
 }
 
 /** Guarda este mes, pasa al siguiente y lo arma completo (queda en borrador para revisar). */
+/**
+ * Si la semana anterior al primer día a armar no tiene la noche armada (mes anterior vacío o incompleto),
+ * pregunta qué cajero y qué pistero están en la noche y cuántas noches les faltan.
+ * Devuelve {} si no hace falta, {arranque} con lo elegido, o null si se canceló.
+ */
+async function pedirArranque(desde, mode) {
+  const clean = A.assignments.map(({ _i, ...a }) => a);
+  const info = await API.post("/api/admin/arranque", { year: A.year, month: A.month, desde, mode, assignments: clean });
+  if (!info.necesita) return {};
+  const dia = D.dm(D.parse(info.inicio));
+  const opts = (list) => list.map((e) => `<option value="${e.id}">${UI.esc(e.name)}</option>`).join("");
+  return new Promise((resolve) => {
+    let done = false;
+    const s = UI.sheet(`<h3>¿Cómo arranca la noche?</h3>
+      <div class="sub">La semana anterior al <b>${dia}</b> no está armada completa, así que no se puede saber cómo vienen los bloques.
+        Decí quién está en la noche y se arma el mes siguiendo la rotación desde ahí.</div>
+      <form id="arr-form" class="opts">
+        <label class="field">Cajero de noche<select class="input" name="cajero">${opts(info.cajeros)}</select></label>
+        <label class="field">Pistero de noche<select class="input" name="pistero">${opts(info.pisteros)}</select></label>
+        <label class="opt"><span><input type="radio" name="arr" value="4" checked> Empiezan sus 4 noches el ${dia}</span></label>
+        <label class="opt"><span><input type="radio" name="arr" value="venian"> Ya venían de noche: les faltan
+          <select class="input" name="faltan" style="width:auto;display:inline-block;min-height:30px;padding:2px 6px">
+            <option value="1">1 noche</option><option value="2">2 noches</option><option value="3">3 noches</option></select>
+          para completar las 4 (contando desde el ${dia})</span></label>
+        <div class="actions"><button type="button" class="btn" data-close>Cancelar</button><button class="btn accent">⚙️ Generar</button></div>
+      </form>`, () => { if (!done) resolve(null); });
+    const f = $("#arr-form", s.el);
+    f.elements.faltan.onchange = () => { f.querySelector('[name=arr][value=venian]').checked = true; };
+    f.onsubmit = (e) => {
+      e.preventDefault();
+      const faltan = f.querySelector("[name=arr]:checked").value === "4" ? 4 : Number(f.elements.faltan.value);
+      done = true;
+      s.close();
+      resolve({ arranque: { cajero: Number(f.elements.cajero.value), pistero: Number(f.elements.pistero.value), faltan } });
+    };
+  });
+}
+
 async function buildNextMonth() {
   const d = new Date(A.year, A.month, 1);
   const name = `${D.MONTHS[d.getMonth()]} ${d.getFullYear()}`;
@@ -756,10 +794,13 @@ async function buildNextMonth() {
   if (!A.analysis.issues.some((i) => i.msg === "Día sin armar")) {
     return UI.toast(`${name} ya estaba armado completo`, 4000);
   }
+  let extra;
+  try { extra = await pedirArranque(null, "completar"); } catch (err) { return UI.toast("No se pudo armar: " + err.message, 5000); }
+  if (!extra) return;
   const stop = UI.busy(`Armando ${name}…`, A.settings.tiempo_generador || 25);
   try {
     const clean = A.assignments.map(({ _i, ...a }) => a);
-    const r = await API.post("/api/admin/generate", { year: A.year, month: A.month, mode: "completar", assignments: clean });
+    const r = await API.post("/api/admin/generate", { year: A.year, month: A.month, mode: "completar", assignments: clean, ...extra });
     A.assignments = r.assignments;
     A.analysis = r.analysis;
     A.lastGen = r;
@@ -791,11 +832,14 @@ function generateDialog() {
     e.preventDefault();
     const f = new FormData(e.target);
     s.close();
+    let extra;
+    try { extra = await pedirArranque(f.get("desde"), f.get("mode")); } catch (err) { return UI.toast("No se pudo generar: " + err.message, 5000); }
+    if (!extra) return;
     const secs = A.settings.tiempo_generador || 25;
     const stop = UI.busy("Armando los turnos…", secs);
     try {
       const clean = A.assignments.map(({ _i, ...a }) => a);
-      const r = await API.post("/api/admin/generate", { year: A.year, month: A.month, desde: f.get("desde"), mode: f.get("mode"), assignments: clean });
+      const r = await API.post("/api/admin/generate", { year: A.year, month: A.month, desde: f.get("desde"), mode: f.get("mode"), assignments: clean, ...extra });
       pushUndo();
       A.assignments = r.assignments;
       A.analysis = r.analysis;
@@ -1198,6 +1242,13 @@ async function renderConfig() {
   for (const k of ["max_horas4", "libres_objetivo", "max_libres_trabajados", "bloque", "max_dias_seguidos", "tiempo_generador"]) f.elements[k].value = s[k];
   f.elements.cajeros_estrictos.checked = !!s.cajeros_estrictos;
   f.elements.encargado_fuera.checked = !!s.encargado_fuera;
+  // orden en que los cajeros titulares pasan por la noche
+  const tit = A.empList.filter((e) => e.active && e.positions.cajero === "principal");
+  const porNombre = ["Jairo", "Fabricio", "Guillermo"].map((n) => tit.find((e) => e.name === n)).filter(Boolean).map((e) => e.id);
+  let orden = (s.orden_noche || []).filter((id) => tit.some((e) => e.id === id));
+  if (!orden.length) orden = porNombre;
+  orden = orden.concat(tit.map((e) => e.id).filter((id) => !orden.includes(id)));
+  $("#orden-noche").innerHTML = orden.map((id, i) => `${i ? " → " : ""}<select class="input" data-orden="${i}" style="width:auto;display:inline-block">${tit.map((e) => `<option value="${e.id}" ${e.id === id ? "selected" : ""}>${UI.esc(e.name)}</option>`).join("")}</select>`).join("");
   $$("[data-filtro]", f).forEach((i) => { i.checked = (s.filtros || {})[i.dataset.filtro] !== false; });
   $("#staffing").innerHTML = `<table class="grid"><thead><tr><th>Puesto</th>${SHIFTS.map((x) => `<th class="num">${x.name}</th>`).join("")}</tr></thead><tbody>
     ${POSITIONS.map((p) => `<tr><td>${POS_NAME[p]}</td>${SHIFTS.map((x) => `<td class="num"><input class="input" type="number" min="0" max="9" style="width:70px" data-st="${x.key}|${p}" value="${s.staffing[x.key]?.[p] || 0}"></td>`).join("")}</tr>`).join("")}
@@ -1220,6 +1271,9 @@ async function renderConfig() {
     body.cajeros_estrictos = f.elements.cajeros_estrictos.checked;
     const wasOut = !!A.settings.encargado_fuera;
     body.encargado_fuera = f.elements.encargado_fuera.checked;
+    const ord = $$("[data-orden]", f).map((x) => Number(x.value));
+    if (new Set(ord).size !== ord.length) return UI.toast("En el orden de la noche no se puede repetir un cajero", 4000);
+    body.orden_noche = ord;
     const prevF = JSON.stringify(A.settings.filtros || {});
     body.filtros = {};
     $$("[data-filtro]", f).forEach((i) => { body.filtros[i.dataset.filtro] = i.checked; });

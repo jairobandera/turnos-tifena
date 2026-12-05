@@ -372,3 +372,41 @@ def test_enero_sigue_el_ciclo_de_como_viene_diciembre(conn):
     assert len({noche(d)[1] for d in ("2027-01-04", "2027-01-05", "2027-01-06", "2027-01-07")}) == 1   # mismo pistero
     for d in ("2027-01-08", "2027-01-09", "2027-01-10", "2027-01-11"):
         assert noche(d)[0] == J
+
+
+def _generar_enero_con_arranque(conn, cajero, pistero, faltan):
+    db.replace_assignments(conn, "2026-11-01", "2026-12-31", [])   # mes anterior vacío
+    emps, settings, lic = db.get_employees(conn), db.get_settings(conn), db.get_licenses(conn)
+    settings["tiempo_generador"] = 20
+    ids = {e["name"]: e["id"] for e in emps}
+    f, l = db.month_bounds(2027, 1)
+    cl = rules.expand_closures(db.get_closures(conn), f - timedelta(days=40), l + timedelta(days=1))
+    hist = db.get_assignments(conn, f - timedelta(days=31), l)
+    assert scheduler.falta_arranque(hist, "2027-01-01", cl)
+    r = scheduler.generate(2027, 1, emps, hist, lic, settings, closures=cl, mode="rehacer",
+                           arranque={"cajero": ids[cajero], "pistero": ids[pistero], "faltan": faltan})
+    assert r["ok"] and r["estricto"]
+    assert all(a["date"] >= "2027-01-01" and not a.get("virtual") for a in r["assignments"])
+    q = {(a["date"], a["shift"], a["position"]): a["employee_id"] for a in r["assignments"]}
+    return ids, q
+
+
+def test_arranque_mes_anterior_vacio_venian_de_noche(conn):
+    """Fabricio y Elías ya venían de noche y les faltan 3 (31/12 fue la 1.ª, el 01/01 está cerrado)."""
+    ids, q = _generar_enero_con_arranque(conn, "Fabricio", "Elias", 3)
+    for d in ("2027-01-02", "2027-01-03"):
+        assert q[(d, "T3", "cajero")] == ids["Fabricio"] and q[(d, "T3", "pistero")] == ids["Elias"]
+        assert q.get((d, "T1", "cajero")) != ids["Jairo"]   # Jairo de tarde, Guillermo de mañana
+    for d in ("2027-01-04", "2027-01-05", "2027-01-06", "2027-01-07"):
+        assert q[(d, "T3", "cajero")] == ids["Guillermo"]
+    for d in ("2027-01-08", "2027-01-09", "2027-01-10", "2027-01-11"):
+        assert q[(d, "T3", "cajero")] == ids["Jairo"]
+
+
+def test_arranque_empiezan_el_1(conn):
+    ids, q = _generar_enero_con_arranque(conn, "Jairo", "Camilo", 4)
+    # 01/01 cerrado cuenta como la 1.ª: 02, 03 y 04 con Jairo y Camilo; después Fabricio (el que estaba de mañana)
+    for d in ("2027-01-02", "2027-01-03", "2027-01-04"):
+        assert q[(d, "T3", "cajero")] == ids["Jairo"] and q[(d, "T3", "pistero")] == ids["Camilo"]
+    for d in ("2027-01-05", "2027-01-06", "2027-01-07", "2027-01-08"):
+        assert q[(d, "T3", "cajero")] == ids["Fabricio"]
