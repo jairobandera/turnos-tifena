@@ -300,3 +300,75 @@ def test_auxiliares_ocultos_no_se_generan(conn):
     an = rules.analyze(2026, 12, r["assignments"], emps, lic, settings)
     assert not [i for i in an["issues"] if "Auxiliar" in i["msg"]]
     assert silvia not in {x["employee_id"] for x in an["report"]}
+
+
+# Diciembre 2026 real (armado en la VPS): después del 25/12 el ciclo de los cajeros quedó corrido un día.
+# día: (T3 cajero, T3 pistero, T1 caj, T1 shop, T1 p1, T1 p2, T1 aux, T2 caj, T2 shop, T2 p1, T2 p2, T2 aux)
+DIC_REAL_= """
+01 Guillermo Nicolas Jairo Belen Elias Camilo Silvia Fabricio Andres Rafael Christian Valeria
+02 Jairo Elias Fabricio Belen Maycol Camilo Silvia Guillermo Andres Rafael Lazaro Valeria
+03 Jairo Elias Fabricio Belen Maycol Camilo Silvia Guillermo Nicolas Lazaro Rafael Valeria
+04 Jairo Elias Fabricio Belen Maycol Andres Silvia Guillermo Christian Nicolas Lazaro Valeria
+05 Jairo Elias Maycol Soledad Rafael Christian Silvia Guillermo Andres Camilo Lazaro Valeria
+06 Christian Elias Guillermo Belen Rafael Nicolas Fabiana Jairo Soledad Camilo Lazaro Valeria
+07 Fabricio Christian Guillermo Belen Maycol Rafael Silvia Nicolas Soledad Andres Camilo Valeria
+08 Fabricio Christian Guillermo Belen Maycol Lazaro Silvia Jairo Andres Camilo Nicolas Valeria
+09 Fabricio Christian Nicolas Belen Elias Rafael Silvia Jairo Soledad Maycol Lazaro Valeria
+10 Guillermo Rafael Jairo Belen Andres Camilo Silvia Christian Soledad Elias Lazaro Valeria
+11 Guillermo Rafael Jairo Nicolas Maycol Camilo Silvia Fabricio Andres Christian Elias Valeria
+12 Guillermo Rafael Maycol Belen Andres Camilo Silvia Fabricio Nicolas Elias Lazaro Fabiana
+13 Guillermo Rafael Jairo Belen Camilo Maycol Fabiana Fabricio Soledad Lazaro Andres Valeria
+14 Jairo Camilo Fabricio Belen Elias Nicolas Silvia Christian Soledad Lazaro Andres Valeria
+15 Jairo Camilo Fabricio Belen Elias Maycol Silvia Nicolas Christian Rafael Lazaro Valeria
+16 Jairo Camilo Maycol Nicolas Lazaro Rafael Silvia Christian Andres Elias Luis Valeria
+17 Jairo Camilo Fabricio Andres Rafael Maycol Silvia Christian Nicolas Luis Elias Valeria
+18 Fabricio Andres Christian Nicolas Rafael Maycol Silvia Jairo Belen Lazaro Luis Valeria
+19 Fabricio Andres Maycol Belen Rafael Elias Silvia Nicolas Soledad Luis Lazaro Valeria
+20 Fabricio Andres Christian Belen Elias Camilo Fabiana Nicolas Soledad Luis Lazaro Valeria
+21 Fabricio Andres Christian Belen Maycol Lazaro Silvia Jairo Soledad Elias Rafael Valeria
+22 Christian Lazaro Jairo Belen Camilo Luis Silvia Maycol Nicolas Rafael Elias Valeria
+23 Christian Lazaro Jairo Belen Luis Andres Silvia Fabricio Nicolas Elias Camilo Fabiana
+24 Christian Lazaro Maycol Belen Andres Rafael Silvia Fabricio Nicolas Camilo Luis Soledad
+26 Nicolas Lazaro Jairo Andres Maycol Luis Silvia Fabricio Christian Elias Camilo Valeria
+27 Jairo Luis Fabricio Andres Maycol Rafael Fabiana Nicolas Soledad Elias Christian Valeria
+28 Jairo Luis Fabricio Belen Rafael Lazaro Silvia Nicolas Andres Maycol Camilo Valeria
+29 Jairo Luis Christian Belen Elias Lazaro Silvia Maycol Andres Camilo Rafael Valeria
+30 Jairo Luis Fabricio Belen Nicolas Elias Silvia Christian Andres Camilo Rafael Soledad
+31 Fabricio Elias Nicolas Belen Rafael Lazaro Silvia Christian Soledad Camilo Maycol Fabiana
+"""
+
+
+def test_enero_sigue_el_ciclo_de_como_viene_diciembre(conn):
+    """Fabricio en la noche -> Jairo de tarde y Guillermo de mañana; Guillermo en la noche -> Jairo mañana, Fabricio tarde;
+    Jairo en la noche -> Fabricio mañana, Guillermo tarde. Enero sigue los bloques como vienen al 31/12."""
+    ids = {e["name"]: e["id"] for e in db.get_employees(conn)}
+    A = []
+    for line in DIC_REAL_.strip().splitlines():
+        p = line.split()
+        d = f"2026-12-{p[0]}"
+        cols = [("T3", "cajero", 0), ("T3", "pistero", 0), ("T1", "cajero", 0), ("T1", "shop", 0), ("T1", "pistero", 0),
+                ("T1", "pistero", 1), ("T1", "auxiliar", 0), ("T2", "cajero", 0), ("T2", "shop", 0), ("T2", "pistero", 0),
+                ("T2", "pistero", 1), ("T2", "auxiliar", 0)]
+        for (s, pos, o), n in zip(cols, p[1:]):
+            A.append({"date": d, "shift": s, "position": pos, "employee_id": ids[n], "ord": o, "locked": False, "note": ""})
+    db.replace_assignments(conn, "2026-12-01", "2026-12-31", A)
+    emps, settings, lic = db.get_employees(conn), db.get_settings(conn), db.get_licenses(conn)
+    settings["tiempo_generador"] = 20
+    f, l = db.month_bounds(2027, 1)
+    cl = rules.expand_closures(db.get_closures(conn), f - timedelta(days=40), l + timedelta(days=1))
+    r = scheduler.generate(2027, 1, emps, db.get_assignments(conn, f - timedelta(days=31), l), lic, settings,
+                           closures=cl, mode="rehacer")
+    assert r["ok"] and r["estricto"]
+    quien = {(a["date"], a["shift"], a["position"]): a["employee_id"] for a in r["assignments"]}
+    def noche(d):
+        return quien.get((d, "T3", "cajero")), quien.get((d, "T3", "pistero"))
+    J, F, G, elias = ids["Jairo"], ids["Fabricio"], ids["Guillermo"], ids["Elias"]
+    # Fabricio y Elías siguen su bloque 31/12 - 01/01 (cerrado) - 02 - 03
+    assert noche("2027-01-02") == noche("2027-01-03") == (F, elias)
+    for d in ("2027-01-02", "2027-01-03"):
+        assert quien.get((d, "T1", "cajero")) != J   # Jairo está en su bloque de tarde
+    for d in ("2027-01-04", "2027-01-05", "2027-01-06", "2027-01-07"):
+        assert noche(d)[0] == G
+    assert len({noche(d)[1] for d in ("2027-01-04", "2027-01-05", "2027-01-06", "2027-01-07")}) == 1   # mismo pistero
+    for d in ("2027-01-08", "2027-01-09", "2027-01-10", "2027-01-11"):
+        assert noche(d)[0] == J

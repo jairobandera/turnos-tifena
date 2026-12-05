@@ -419,6 +419,52 @@ def _alinear_bloques(days, fixed_who, closed_shift, first_free, B):
     return s - (g - absorbe)
 
 
+def _fases_cajeros(emps, days, free_set, by_day, closed_shift, B):
+    """Fase del ciclo de 12 días (4 noches, 4 tardes, 4 mañanas) de cada cajero titular, sacada de su
+    ÚLTIMO bloque de noches de los últimos 12 días armados (no de todo el mes: si el mes anterior se corrió
+    un día por un cierre o una licencia, manda cómo vienen ahora).
+    Los tres titulares van siempre desfasados 4 días: si uno no tiene noche reciente (ej. volvió de licencia),
+    toma la fase que dejan libre los otros. Devuelve {índice de empleado: k} con ((k + t) % CICLO) // B == 0 en la noche."""
+    caj = [ei for ei, e in enumerate(emps) if e["positions"].get("cajero") == "principal" and not e.get("fuera")]
+    first_free = next((t for t, d in enumerate(days) if d in free_set), None)
+    if first_free is None or not caj:
+        return {}
+    closed = lambda t: (days[t], "T3") in closed_shift
+    desde = max(0, first_free - CICLO)
+    fases = {}
+    for ei in caj:
+        eid = emps[ei]["id"]
+        noche = lambda t: any(a["shift"] == "T3" and a["employee_id"] == eid for a in by_day.get(days[t], ()))
+        fin = next((t for t in range(first_free - 1, desde - 1, -1) if noche(t)), None)
+        if fin is None:
+            continue
+        ini = fin
+        while ini - 1 >= 0 and (noche(ini - 1) or (closed(ini - 1) and ini - 2 >= 0 and noche(ini - 2))):
+            ini -= 1
+        # ¿la tanda sigue hasta el primer día a armar (cerrados en el medio cuentan)?
+        t = fin + 1
+        while t < first_free and closed(t):
+            t += 1
+        if t >= first_free:
+            inicio = ini   # bloque en curso: empezó en ini
+        else:
+            # bloque terminado: termina en fin (más las noches cerradas que le falten para completar B)
+            f = fin
+            while f + 1 < len(days) and closed(f + 1) and f - ini + 1 < B:
+                f += 1
+            inicio = f - B + 1
+        fases[ei] = (-inicio) % CICLO
+    # los titulares sin noche reciente toman la fase que dejan libre los demás (van desfasados B días)
+    if fases and len(caj) * B == CICLO:
+        base = next(iter(fases.values()))
+        libres = [(base + i * B) % CICLO for i in range(CICLO // B)]
+        libres = [k for k in libres if k not in fases.values()]
+        faltan = [ei for ei in caj if ei not in fases]
+        if len(faltan) == 1 and len(libres) == 1:
+            fases[faltan[0]] = libres[0]
+    return fases
+
+
 def _pistero_night_blocks(m, pen, x, emps, days, free_set, by_day, lic, closed_shift, B, night_pistero, in_rueda,
                           ws=None, rueda=True, libre_post=True):
     """Las noches de pistero van en bloques fijos de B días seguidos (continuando los del mes anterior):
@@ -631,6 +677,7 @@ def _solve(strict, emps, staffing, locked, days, free_set, by_day, lic, B, max_h
     night_pool = [e for e in emps if in_rueda(e)] if not night_bonus else []
     rueda = B * len(night_pool)
     # días en que algún cajero titular está de licencia: ahí el suplente puede cubrir sólo esas noches
+    fases = _fases_cajeros(emps, days, free_set, by_day, closed_shift, B)
     titular_lic = set()
     for e in emps:
         if e["positions"].get("cajero") == "principal":
@@ -824,7 +871,10 @@ def _solve(strict, emps, staffing, locked, days, free_set, by_day, lic, B, max_h
                 mismatches[k] = mismatch
                 if mismatch:
                     pen.append((W_FASE_HIST * mismatch, z[k]))
-            if observed >= B:
+            if ei in fases:
+                # cómo viene ahora (su último bloque de noches) define el ciclo: se sigue sí o sí desde ahí
+                m.Add(z[fases[ei]] == 1)
+            elif observed >= B:
                 # lo ya armado define el ciclo: se sigue sí o sí desde ahí (no se corre por un cierre o un libre)
                 best = min(mismatches.values())
                 for k, mm in mismatches.items():
