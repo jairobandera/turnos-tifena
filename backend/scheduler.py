@@ -10,7 +10,7 @@ from ortools.sat.python import cp_model
 
 from db import iso, parse_date, date_range, month_bounds, license_days
 from rules import NEXT_SHIFT, POS_NAME, SHIFT_NAME, fmt_day, libres_target, special_hours, closed_days, staffing_for, \
-    mostrar_auxiliares, solo_auxiliar
+    mostrar_auxiliares, solo_auxiliar, libres_a_mano, dia_libre_fijo
 
 SH = ["T3", "T1", "T2"]          # orden cronológico dentro del día
 HISTORY_DAYS = 31          # se mira el mes anterior completo (rueda de noches, ciclos, horas de 4)
@@ -22,6 +22,7 @@ W_CAJERO_RULE = 400       # sólo si no se pudo cumplir estricto
 W_LIBRES_FALTAN = 50000   # pasar el máximo de días libres trabajados: prácticamente nunca
 W_LIBRE_TRABAJADO = 4000  # trabajar un día libre (dentro del máximo de la configuración): antes que dejar un hueco
 W_JORNAL_FALTA = 100000   # cada jornal de menos del jornalero (sus jornales se respetan)
+W_TRABAJA_SIEMPRE = 100000   # los de libres a mano (Silvia, Valeria) trabajan todos los días que pueden
 W_SEGUIDOS = 6000         # máximo de días seguidos (si alguien tiene libres de más, antes cubre el hueco)
 W_SEMANA_SIN_LIBRE = 80
 W_H4 = 60
@@ -307,7 +308,8 @@ def _balance_libres(result, year, month, hist, emps, licenses, settings, closure
     def can(e, d, s, p):
         return (e and e["active"] and e["positions"].get(p) in ("principal", "suplente") and s in (e.get("shifts") or SH)
                 and d not in lic.get(e["id"], ()) and special.get(d, {}).get(s, "") is not None
-                and not e.get("jornalero") and not e.get("fuera") and not finde_tarde_bloqueada(settings, e, d, s))
+                and not e.get("jornalero") and not e.get("fuera") and not finde_tarde_bloqueada(settings, e, d, s)
+                and not libres_a_mano(e))
 
     def faults(eid, items):
         """Cuántas reglas rompe eid con estas asignaciones (turnos pegados, horas de 4 de más,
@@ -339,7 +341,8 @@ def _balance_libres(result, year, month, hist, emps, licenses, settings, closure
     changes = 0
     for _ in range(200):
         rep = analyze(year, month, hist + A, emps, licenses, settings, closures, extras)["report"]
-        short = [r["employee_id"] for r in rep if not r["jornalero"] and r["libres"] < r["libres_objetivo"]]
+        short = [r["employee_id"] for r in rep if not r["jornalero"] and r["libres"] < r["libres_objetivo"]
+                 and not libres_a_mano(by_id.get(r["employee_id"], {}))]
         spare = [r["employee_id"] for r in sorted(rep, key=lambda r: r["libres_objetivo"] - r["libres"])
                  if not r["jornalero"] and r["libres"] > r["libres_objetivo"]]
         if not short or not spare:
@@ -661,7 +664,8 @@ def _repair_holes(result, year, month, hist, emps, licenses, settings, closures,
     def can(e, d, s, p):
         return (e["positions"].get(p) in ("principal", "suplente") and s in (e.get("shifts") or SH)
                 and d not in lic.get(e["id"], ()) and special.get(d, {}).get(s, "") is not None
-                and not e.get("jornalero") and not e.get("fuera") and not finde_tarde_bloqueada(settings, e, d, s))
+                and not e.get("jornalero") and not e.get("fuera") and not finde_tarde_bloqueada(settings, e, d, s)
+                and not libres_a_mano(e))
 
     def rest_ok(eid, extra, remove=None):
         base = [a for a in A if a is not remove]
@@ -787,6 +791,7 @@ def _solve(strict, emps, staffing, locked, days, free_set, by_day, lic, B, max_h
         phase_mode = caj_principal and strict and not fuera
         rot = rot and not phase_mode
         jornalero = bool(e.get("jornalero"))
+        a_mano = libres_a_mano(e) and not fuera   # trabaja todos los días; los libres los pone el encargado
         allowed = set(e.get("shifts") or SH)   # turnos que puede hacer (ej. Belén sólo la mañana)
         fuera_shift = "T1" if "T1" in allowed else next(s for s in SH if s in allowed)
         lic_e = lic.get(eid, set())
@@ -815,6 +820,8 @@ def _solve(strict, emps, staffing, locked, days, free_set, by_day, lic, B, max_h
                         is_locked = (eid, d, s, p) in locked_keys
                         if (onlic or (d, s) in closed_shift) and not is_locked:
                             continue
+                        if a_mano and dia_libre_fijo(e, d) and not is_locked:
+                            continue   # su día libre fijo (ej. Silvia los domingos)
                         if fuera and not is_locked:
                             if p != "otro" or s != fuera_shift:
                                 continue
@@ -854,6 +861,8 @@ def _solve(strict, emps, staffing, locked, days, free_set, by_day, lic, B, max_h
                 m.Add(work == 0)   # libre obligatorio (ej. el día siguiente a terminar las noches)
             if jornalero and not jornal_dias and is_free and d in month_set:
                 pen.append((W_JORNAL, work))
+            if a_mano and is_free and any((ei, t, s, p) in x for s in SH for p in POS_NAME):
+                pen.append((W_TRABAJA_SIEMPRE, 1 - work))
             o = m.NewBoolVar("")
             m.Add(o + work == 1)
             off[ei, t] = o
@@ -1057,7 +1066,7 @@ def _solve(strict, emps, staffing, locked, days, free_set, by_day, lic, B, max_h
                 pen.append((W_JORNAL_DESVIO, dev))
         if jornalero:
             avail = []   # el jornalero no tiene mínimo ni tope de libres
-        if not jornalero:
+        if not jornalero and not a_mano:
             # Días libres trabajados: si hace falta, alguien puede trabajar un libre suyo,
             # hasta el máximo de la configuración (y repartido: primero uno a cada uno).
             falta = m.NewIntVar(0, 62, "")
@@ -1077,7 +1086,7 @@ def _solve(strict, emps, staffing, locked, days, free_set, by_day, lic, B, max_h
         # --- días seguidos ---
         K = max_seg + 1
         for t in range(K - 1, len(days)):
-            if days[t] in free_set:
+            if days[t] in free_set and not a_mano:
                 v = m.NewIntVar(0, K, "")
                 m.Add(v >= sum(1 - off[ei, k] for k in range(t - K + 1, t + 1)) - max_seg)
                 pen.append((W_SEGUIDOS, v))
@@ -1088,7 +1097,7 @@ def _solve(strict, emps, staffing, locked, days, free_set, by_day, lic, B, max_h
             week.append(t)
             if parse_date(d).weekday() == 6 or t == len(days) - 1:
                 tt = [k for k in week if days[k] in month_set and days[k] not in lic_e and days[k] not in closed_d]
-                if len(tt) >= 5 and any(days[k] in free_set for k in tt) and on("libre_semanal"):
+                if len(tt) >= 5 and any(days[k] in free_set for k in tt) and on("libre_semanal") and not a_mano:
                     z = m.NewBoolVar("")
                     m.Add(sum(off[ei, k] for k in tt) + z >= 1)
                     pen.append((W_SEMANA_SIN_LIBRE, z))

@@ -8,6 +8,7 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DB_PATH = os.environ.get("TURNOS_DB", os.path.join(BASE_DIR, "data", "turnos.db"))
 
 SHIFTS = ["T3", "T1", "T2"]  # orden en la planilla
+LIBRES_FIJOS = (None, "domingo", "ninguno")   # None = los libres los reparte el generador
 POSITIONS = ["cajero", "shop", "pistero", "auxiliar"]   # puestos que cuentan para la dotación
 TASK = "otro"                                           # otras tareas: trabaja pero no ocupa puesto
 ASSIGNABLE = POSITIONS + [TASK]
@@ -74,6 +75,11 @@ def init_schema(conn):
         conn.execute("ALTER TABLE employees ADD COLUMN jornalero INTEGER NOT NULL DEFAULT 0")
     if "jornal_dias" not in ecols:
         conn.execute("ALTER TABLE employees ADD COLUMN jornal_dias INTEGER NOT NULL DEFAULT 0")
+    if "libres_fijos" not in ecols:
+        conn.execute("ALTER TABLE employees ADD COLUMN libres_fijos TEXT")
+        # Silvia libra sólo los domingos; Valeria va todos los días a la tarde (los demás libres los pone Maycol a mano)
+        conn.execute("UPDATE employees SET libres_fijos = 'domingo' WHERE name = 'Silvia'")
+        conn.execute("UPDATE employees SET libres_fijos = 'ninguno', shifts = 'T2' WHERE name = 'Valeria'")
     if not conn.execute("SELECT 1 FROM settings WHERE key = 'jornales_mes_seeded'").fetchone():
         # meses ya armados: cada jornalero queda con los días que trabaja en lo armado (no se pisan al cambiar Empleados)
         # (los que están en "sólo lo necesario" siguen así)
@@ -147,7 +153,8 @@ def get_employees(conn, include_inactive=True):
         }
         shifts = [s for s in (row["shifts"] or "").split(",") if s in SHIFTS] or list(SHIFTS)
         emps.append({"id": row["id"], "name": row["name"], "active": bool(row["active"]), "positions": pos,
-                     "shifts": shifts, "jornalero": bool(row["jornalero"]), "jornal_dias": int(row["jornal_dias"] or 0)})
+                     "shifts": shifts, "jornalero": bool(row["jornalero"]), "jornal_dias": int(row["jornal_dias"] or 0),
+                     "libres_fijos": row["libres_fijos"] or None})
     return emps
 
 
@@ -175,6 +182,11 @@ def save_employee(conn, data, emp_id=None):
             conn.execute("UPDATE employees SET jornalero = ? WHERE id = ?", (1 if data["jornalero"] else 0, emp_id))
     if "jornal_dias" in data:
         conn.execute("UPDATE employees SET jornal_dias = ? WHERE id = ?", (max(0, min(31, int(data["jornal_dias"] or 0))), emp_id))
+    if "libres_fijos" in data:
+        lf = data["libres_fijos"] or None
+        if lf not in LIBRES_FIJOS:
+            raise ValueError("Opción de libres inválida")
+        conn.execute("UPDATE employees SET libres_fijos = ? WHERE id = ?", (lf, emp_id))
     if "positions" in data:
         conn.execute("DELETE FROM employee_positions WHERE employee_id = ?", (emp_id,))
         for pos, level in data["positions"].items():

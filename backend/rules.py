@@ -57,6 +57,16 @@ def solo_auxiliar(e):
     return bool(lv) and lv <= {"auxiliar"}
 
 
+def libres_a_mano(e):
+    """Trabaja todos los días que puede (salvo su día fijo): los demás libres los pone el encargado a mano."""
+    return bool(e.get("libres_fijos")) and not e.get("jornalero")
+
+
+def dia_libre_fijo(e, d):
+    """¿Ese día lo tiene siempre libre? (ej. Silvia los domingos)"""
+    return libres_a_mano(e) and e["libres_fijos"] == "domingo" and parse_date(d).weekday() == 6
+
+
 def sin_auxiliares(settings, employees, assignments):
     """Con los auxiliares ocultos (los arma otra persona a mano): dotación sin auxiliar,
     sin los que sólo hacen auxiliar y sin los turnos de auxiliar. Con la casilla marcada, todo igual."""
@@ -104,7 +114,7 @@ def suggest(year, month, assignments, employees, settings, today, only_encargado
         busy = {b["employee_id"] for b in day}
         return [o["name"] for o in employees
                 if o["active"] and o["id"] in spare and o["id"] not in busy and ds not in lic.get(o["id"], ())
-                and s in (o.get("shifts") or ["T3", "T1", "T2"])
+                and s in (o.get("shifts") or ["T3", "T1", "T2"]) and not dia_libre_fijo(o, ds)
                 and o["positions"].get(p) in ("principal", "suplente")]
 
     out = []
@@ -370,6 +380,13 @@ def staffing_balance(year, month, employees, licenses, settings, closures=(), ex
                                    "del_mes": bool(e.get("jornal_mes")),
                                    "max": len(avail)})
                 continue
+            if libres_a_mano(e):
+                # trabaja todos los días que puede: no se le descuentan libres que el generador no le da
+                supply += sum(1 for d in avail if not dia_libre_fijo(e, d) and any(
+                    special.get(d, {}).get(s, "") is not None and p in e["positions"]
+                    and staffing_for(staffing, extras, d, s).get(p, 0)
+                    for s in (e.get("shifts") or SHIFT_START) for p in g["pos"]))
+                continue
             target = libres_target(int(settings.get("libres_objetivo", 6)), len(avail), len(open_days))
             supply += max(0, len(avail) - target)
         needed = demand - supply
@@ -509,6 +526,8 @@ def analyze(year, month, assignments, employees, licenses, settings, closures=()
                 issue("warn", f"{name} cubre {POS_NAME[a['position']]} (no es su puesto)", date=d, shift=a["shift"], employee_id=a["employee_id"], position=a["position"])
             if emp and not emp["active"]:
                 issue("warn", f"{name} está dado de baja", date=d, shift=a["shift"], employee_id=a["employee_id"])
+            if emp and dia_libre_fijo(emp, d):
+                issue("warn", f"{name} tiene libre fijo los domingos", date=d, shift=a["shift"], employee_id=a["employee_id"])
             if emp and a["shift"] not in (emp.get("shifts") or SHIFT_START):
                 issue("warn", f"{name} no hace la {SHIFT_NAME[a['shift']].lower()}", date=d, shift=a["shift"], employee_id=a["employee_id"])
         for eid, lst in per_emp.items():
@@ -623,9 +642,13 @@ def analyze(year, month, assignments, employees, licenses, settings, closures=()
         elif len(filled_days) == n_days - len(closed) and emp["active"] and len(libres) < target:
             trabajados = target - len(libres)
             max_lt = int(settings.get("max_libres_trabajados", 1))
-            issue("warn" if trabajados <= max_lt else "error",
-                  f"{emp['name']}: trabajó {trabajados} día(s) libre(s) (le corresponden {target} libres; máximo permitido {max_lt})",
-                  employee_id=eid)
+            if libres_a_mano(emp):
+                issue("warn", f"{emp['name']}: tiene {len(libres)} libres de {target}. Faltan {trabajados}, se ponen a mano",
+                      employee_id=eid)
+            else:
+                issue("warn" if trabajados <= max_lt else "error",
+                      f"{emp['name']}: trabajó {trabajados} día(s) libre(s) (le corresponden {target} libres; máximo permitido {max_lt})",
+                      employee_id=eid)
 
         week_rows = []
         for ws, we in weeks:

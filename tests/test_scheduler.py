@@ -150,12 +150,32 @@ def test_encargado_fuera_de_planilla(conn):
 
 
 
-def test_auxiliares_fabiana_cubre_libres(diciembre):
-    """Silvia y Valeria con sus 6 libres; Fabiana (jornalera) cubre lo que falta."""
-    rep = {r["name"]: r for r in diciembre["analysis"]["report"]}
-    assert rep["Fabiana"]["jornalero"]
-    assert rep["Silvia"]["libres"] == rep["Silvia"]["libres_objetivo"]
-    assert rep["Valeria"]["libres"] == rep["Valeria"]["libres_objetivo"]
+def test_silvia_libra_domingos_y_valeria_nunca(conn, diciembre):
+    """Silvia trabaja de lunes a sábado (sólo libra los domingos, que cubre Fabiana) y Valeria todos los días
+    a la tarde. Los demás libres los pone Maycol a mano: la app avisa, sin error y sólo para ellas."""
+    sil, val, fab = (emp_id(conn, n) for n in ("Silvia", "Valeria", "Fabiana"))
+    aux = {(a["date"], a["shift"]): a["employee_id"] for a in diciembre["r"]["assignments"] if a["position"] == "auxiliar"}
+    for n in range(1, 32):
+        d = f"2026-12-{n:02d}"
+        assert aux[d, "T1"] == (fab if db.parse_date(d).weekday() == 6 else sil), d
+        assert aux[d, "T2"] == val, d
+    msgs = [i for i in diciembre["analysis"]["issues"] if "se ponen a mano" in i["msg"]]
+    assert {i["employee_id"] for i in msgs} == {sil, val} and all(i["level"] == "warn" for i in msgs)
+    assert any(i["employee_id"] == val and "días seguidos" in i["msg"] for i in diciembre["analysis"]["issues"])
+
+
+def test_migracion_libres_a_mano(conn):
+    """Una base de antes (sin la columna) queda con Silvia y Valeria configuradas; lo que se cambie después se respeta."""
+    conn.execute("ALTER TABLE employees DROP COLUMN libres_fijos")
+    conn.execute("UPDATE employees SET shifts = 'T3,T1,T2' WHERE name = 'Valeria'")
+    db.init_schema(conn)
+    emps = {e["name"]: e for e in db.get_employees(conn)}
+    assert emps["Silvia"]["libres_fijos"] == "domingo"
+    assert emps["Valeria"]["libres_fijos"] == "ninguno" and emps["Valeria"]["shifts"] == ["T2"]
+    assert emps["Fabiana"]["libres_fijos"] is None and emps["Andres"]["libres_fijos"] is None
+    db.save_employee(conn, {"name": "Silvia", "libres_fijos": None}, emps["Silvia"]["id"])
+    db.init_schema(conn)
+    assert {e["name"]: e for e in db.get_employees(conn)}["Silvia"]["libres_fijos"] is None
 
 
 def test_ciclo_de_12_dias_de_los_cajeros(conn):

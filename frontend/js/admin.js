@@ -1106,9 +1106,11 @@ function renderEmployees() {
       <td style="white-space:nowrap">${SHIFTS.map((s) => `<label title="${s.name}" style="margin-right:6px;font-size:13px"><input type="checkbox" data-shift="${s.key}" ${!e || (e.shifts || []).includes(s.key) ? "checked" : ""}> ${s.name[0]}</label>`).join("")}</td>
       <td style="white-space:nowrap"><input type="checkbox" data-jornal ${e && e.jornalero ? "checked" : ""} style="width:20px;height:20px;vertical-align:middle" title="Jornalero: cubre a los demás, sin tope de libres">
         <input class="input" type="number" min="0" max="31" data-jdias value="${e && e.jornal_dias ? e.jornal_dias : ""}" placeholder="días" title="Jornales por defecto para los meses nuevos (vacío = sólo lo necesario). Cada mes guarda los suyos en la pestaña Turnos." style="width:72px;min-height:32px;padding:4px 6px"></td>
+      <td><select class="input" data-libres title="Auto: los reparte el generador. Domingo (sólo los domingos) o Ninguno: trabaja todos los demás días y los libres que faltan se ponen a mano.">
+        ${[["", "Auto"], ["domingo", "Domingo"], ["ninguno", "Ninguno"]].map(([v, t]) => `<option value="${v}" ${((e && e.libres_fijos) || "") === v ? "selected" : ""}>${t}</option>`).join("")}</select></td>
       <td class="num"><input type="checkbox" data-active ${!e || e.active ? "checked" : ""} style="width:20px;height:20px"></td>
       <td><button class="btn small primary" data-save>${e ? "Guardar" : "Agregar"}</button></td></tr>`;
-  $("#emp-table").innerHTML = `<table class="grid"><thead><tr><th>Nombre</th>${POSITIONS.map((p) => `<th>${POS_NAME[p]}</th>`).join("")}<th class="num">Encargado</th><th>Turnos<br><small>N · M · T</small></th><th>Jornalero<br><small>días/mes por defecto</small></th><th class="num">Activo</th><th></th></tr></thead>
+  $("#emp-table").innerHTML = `<table class="grid"><thead><tr><th>Nombre</th>${POSITIONS.map((p) => `<th>${POS_NAME[p]}</th>`).join("")}<th class="num">Encargado</th><th>Turnos<br><small>N · M · T</small></th><th>Jornalero<br><small>días/mes por defecto</small></th><th>Libres</th><th class="num">Activo</th><th></th></tr></thead>
     <tbody>${A.empList.map(row).join("")}${row(null)}</tbody></table>`;
   $("#emp-table").onclick = async (ev) => {
     const b = ev.target.closest("[data-save]");
@@ -1120,7 +1122,8 @@ function renderEmployees() {
     const shifts = $$("[data-shift]", tr).filter((c) => c.checked).map((c) => c.dataset.shift);
     if (!shifts.length) return UI.toast("Tiene que poder hacer al menos un turno", 4000);
     const body = { name: $("[data-name]", tr).value.trim(), active: $("[data-active]", tr).checked, positions,
-      shifts, jornalero: $("[data-jornal]", tr).checked, jornal_dias: Number($("[data-jdias]", tr).value || 0) };
+      shifts, jornalero: $("[data-jornal]", tr).checked, jornal_dias: Number($("[data-jdias]", tr).value || 0),
+      libres_fijos: $("[data-libres]", tr).value || null };
     try {
       if (tr.dataset.id) await API.put(`/api/admin/employees/${tr.dataset.id}`, body);
       else await API.post("/api/admin/employees", body);

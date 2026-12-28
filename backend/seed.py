@@ -39,6 +39,8 @@ EMPLOYEE_RULES = {
     "Soledad": {"shifts": ["T2"], "jornalero": True, "jornal_dias": 15},   # siempre la tarde; jornalera ~15 días/mes
     "Fabiana": {"jornalero": True},                        # auxiliar jornalera: cubre los libres de Silvia y Valeria
     "Maycol": {"shifts": ["T1", "T2"]},                   # nunca la noche
+    "Silvia": {"libres_fijos": "domingo"},                # lunes a sábado; los demás libres los pone Maycol a mano
+    "Valeria": {"shifts": ["T2"], "libres_fijos": "ninguno"},   # todos los días a la tarde; los libres los pone Maycol
 }
 
 # Transcripción de las planillas en papel. Por día: (T3, T1, T2)

@@ -4,7 +4,8 @@ CREATE TABLE IF NOT EXISTS employees (
     active    INTEGER NOT NULL DEFAULT 1,
     shifts    TEXT NOT NULL DEFAULT 'T3,T1,T2',   -- turnos que puede hacer (ej. Belén sólo 'T1')
     jornalero INTEGER NOT NULL DEFAULT 0,         -- jornalero: sin tope de libres, cubre a los demás
-    jornal_dias INTEGER NOT NULL DEFAULT 0        -- días por mes que trabaja el jornalero (0 = sólo lo necesario)
+    jornal_dias INTEGER NOT NULL DEFAULT 0,       -- días por mes que trabaja el jornalero (0 = sólo lo necesario)
+    libres_fijos TEXT                             -- NULL = libres automáticos; 'domingo' o 'ninguno' = trabaja siempre, los demás libres los pone el encargado a mano
 );
 
 -- level: 'principal' | 'suplente'
