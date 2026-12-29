@@ -537,6 +537,8 @@ def analyze(year, month, assignments, employees, licenses, settings, closures=()
 
     # --- por empleado: descansos, horas de 4, bloques, libres ---
     timeline = employee_timeline(assignments, closures)
+    armed = {a["date"] for a in assignments if a["position"] != "otro"}
+    shut = {(d, s) for d, v in special_hours(first - timedelta(days=1), last, closures).items() for s, h in v.items() if h is None}
     weeks = weeks_of_month(year, month)
     report = []
     involved = {e["id"] for e in employees if e["active"]} | {a["employee_id"] for a in in_month}
@@ -630,6 +632,14 @@ def analyze(year, month, assignments, employees, licenses, settings, closures=()
                     dia = "sábado" if parse_date(d).weekday() == 5 else "domingo"
                     issue("warn", f"{emp['name']}: tarde del {dia} {fmt_day(d)} (filtro: encargado sin tardes el fin de semana)",
                           date=d, employee_id=eid)
+
+        # libre (sin licencia ni cierre) el día antes de entrar a la noche: pierde las 4 horas
+        if (settings.get("filtros") or {}).get("manana_antes_noche", True) and "T1" in (emp.get("shifts") or SHIFT_START):
+            for d in sorted({t[2] for t in tl if t[3] == "T3" and m_start <= t[2] <= m_end}):
+                v = iso(parse_date(d) - timedelta(days=1))
+                if v in armed and v not in worked_days and v not in lic_days and (v, "T1") not in shut:
+                    issue("warn", f"{emp['name']}: libre el {fmt_day(v)}, justo antes de entrar a la noche del {fmt_day(d)}",
+                          date=v if v >= m_start else d, employee_id=eid)
 
         if len(h4_dates) > max_h4:
             issue("warn", f"{emp['name']}: {len(h4_dates)} horas de 4 en el mes (máximo {max_h4})", employee_id=eid)

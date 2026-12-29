@@ -44,7 +44,10 @@ def test_nadie_supera_sus_libres_ni_horas4(diciembre):
             continue   # los jornaleros (Soledad, Fabiana) no tienen tope de libres
         # si sobra gente puede haber libres de más, pero repartidos (nadie con más de 2 de más)
         assert row["libres"] <= row["libres_objetivo"] + 2, row["name"]
-        assert row["horas4"] <= diciembre["settings"]["max_horas4"], row["name"]
+        # el máximo sólo se puede pasar por las mañanas antes de entrar a la noche
+        noche = [a["date"] for a in diciembre["r"]["assignments"] if a["employee_id"] == row["employee_id"] and a["shift"] == "T3"]
+        otras = [d for d in row["horas4_fechas"] if d not in noche]
+        assert row["horas4"] <= diciembre["settings"]["max_horas4"] or not otras, row["name"]
 
 
 def test_licencia_respetada(diciembre):
@@ -239,9 +242,53 @@ def test_encargado_sin_tardes_fin_de_semana(diciembre):
     assert finde == []
 
 
+def _sin_manana(assigns, lic, cerrados, desde):
+    """Entradas a la noche (desde esa fecha) sin haber trabajado la mañana anterior: [(empleado, noche)]."""
+    turnos = {(a["employee_id"], a["date"]): a["shift"] for a in assigns}
+    dias_lic, out = db.license_days(lic), []
+    for (eid, d), s in sorted(turnos.items()):
+        v = db.iso(db.parse_date(d) - timedelta(days=1))
+        if s != "T3" or v < desde or v in cerrados or v in dias_lic.get(eid, ()):
+            continue
+        if turnos.get((eid, v)) not in ("T1", "T3"):
+            out.append((eid, d))
+    return out
+
+
+def test_manana_antes_de_la_noche_siempre_se_trabaja(conn):
+    """Quien entra a la noche trabaja la mañana anterior, también si la noche arranca el 1 del mes siguiente."""
+    emps, settings, lic = db.get_employees(conn), db.get_settings(conn), db.get_licenses(conn)
+    settings["tiempo_generador"] = 20
+    todo = db.get_assignments(conn, "2026-11-01", "2026-11-29")
+    cerrados = set()
+    for y, m, desde in ((2026, 11, "2026-11-30"), (2026, 12, None), (2027, 1, None), (2027, 2, None)):
+        f, l = db.month_bounds(y, m)
+        cl = rules.expand_closures(db.get_closures(conn), f - timedelta(days=40), l + timedelta(days=1))
+        cerrados |= rules.closed_days(rules.special_hours(f, l, cl))
+        r = scheduler.generate(y, m, emps, todo, lic, settings, closures=cl, desde=desde)
+        assert r["ok"]
+        todo = [a for a in todo if a["date"] < db.iso(f)] + r["assignments"]
+        an = rules.analyze(y, m, todo, emps, lic, settings, closures=cl)
+        assert not [i["msg"] for i in an["issues"] if "antes de entrar a la noche" in i["msg"]]
+    assert _sin_manana(todo, lic, cerrados, "2026-11-30") == []
+
+
+def test_aviso_libre_antes_de_la_noche(conn):
+    """Si a mano queda un libre antes de entrar a la noche, sale el aviso; con licencia no."""
+    emps, settings = db.get_employees(conn), db.get_settings(conn)
+    jairo, fab = emp_id(conn, "Jairo"), emp_id(conn, "Fabricio")
+    base = {"position": "cajero", "ord": 0}
+    asig = [{**base, "date": "2026-12-08", "shift": "T1", "employee_id": fab},
+            {**base, "date": "2026-12-09", "shift": "T3", "employee_id": jairo}]
+    av = lambda lic, st: [i for i in rules.analyze(2026, 12, asig, emps, lic, st)["issues"] if "antes de entrar" in i["msg"]]
+    assert [(i["employee_id"], i["date"], i["level"]) for i in av([], settings)] == [(jairo, "2026-12-08", "warn")]
+    assert not av([{"employee_id": jairo, "start": "2026-12-08", "end": "2026-12-08"}], settings)
+    assert not av([], {**settings, "filtros": {**settings["filtros"], "manana_antes_noche": False}})
+
+
 def test_filtros_por_defecto_y_guardado(conn):
     s = db.get_settings(conn)
-    assert all(s["filtros"].values()) and len(s["filtros"]) == 8
+    assert all(s["filtros"].values()) and len(s["filtros"]) == 9
     db.save_settings(conn, {"filtros": {"encargado_sin_tarde_finde": False}})
     s = db.get_settings(conn)
     assert s["filtros"]["encargado_sin_tarde_finde"] is False and s["filtros"]["noche_bloque"] is True

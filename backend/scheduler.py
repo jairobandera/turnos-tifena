@@ -23,6 +23,7 @@ W_LIBRES_FALTAN = 50000   # pasar el máximo de días libres trabajados: prácti
 W_LIBRE_TRABAJADO = 4000  # trabajar un día libre (dentro del máximo de la configuración): antes que dejar un hueco
 W_JORNAL_FALTA = 100000   # cada jornal de menos del jornalero (sus jornales se respetan)
 W_TRABAJA_SIEMPRE = 100000   # los de libres a mano (Silvia, Valeria) trabajan todos los días que pueden
+W_MANANA_NOCHE = 200000   # la mañana antes de entrar a la noche se trabaja siempre (aunque pase el máximo de horas de 4)
 W_SEGUIDOS = 6000         # máximo de días seguidos (si alguien tiene libres de más, antes cubre el hueco)
 W_SEMANA_SIN_LIBRE = 80
 W_H4 = 60
@@ -227,12 +228,16 @@ def generate(year, month, employees, assignments, licenses, settings, desde=None
     closed_d = closed_days(special)
     common = (days, free_set, by_day, lic, B, max_h4, target_libres, max_seg, month_days, closed_shift, closed_d)
     extras = extras or {}
-    F = {k: filtro(settings, k) for k in ("noche_bloque", "noche_rueda", "libre_post_noche", "sin_libre_en_noche",
+    F = {k: filtro(settings, k) for k in ("noche_bloque", "noche_rueda", "libre_post_noche", "manana_antes_noche", "sin_libre_en_noche",
                                          "libre_semanal", "jornales_tope", "encargado_sin_tarde_finde")}
     # Paso 1: la noche de los pisteros, sola y con reglas fijas (bloques de 4 en rueda + libre al día siguiente).
     # Sin el filtro de la rueda, los bloques los reparte el generador; sin el de bloques, noches sueltas.
+    # ¿el 1 del mes que viene hay noche y se puede trabajar? (para la mañana del último día del mes)
+    prox = iso(last + timedelta(days=1))
+    noche_prox = prox if special_hours(prox, prox, closures).get(prox, {}).get("T3", "") is not None else None
+    entra_prox = set()
     if F["noche_bloque"] and F["noche_rueda"]:
-        night_plan, force_off = _plan_pistero_nights(emps, days, free_set, by_day, locked, lic, closed_shift, B, arranque=arr)
+        night_plan, force_off, entra_prox = _plan_pistero_nights(emps, days, free_set, by_day, locked, lic, closed_shift, B, arranque=arr)
         if not F["libre_post_noche"]:
             force_off = set()
         locked = locked + night_plan
@@ -249,19 +254,19 @@ def generate(year, month, employees, assignments, licenses, settings, desde=None
             only_caj = {s: {"cajero": need["cajero"]} for s, need in staffing.items() if need.get("cajero")}
             locked_caj = [a for a in locked if a["employee_id"] in {e["id"] for e in cajeros}]
             r1 = _solve(strict, cajeros, only_caj, locked_caj, *common, time_limit * 0.3, night_bonus=True, prefer=prefer, max_lib_trab=max_lib_trab,
-                        extras={}, F=F, arranque=arr)
+                        extras={}, F=F, arranque=arr, noche_prox=noche_prox)
             if r1["ok"]:
                 forced += [a for a in r1["assignments"] if not a.get("locked")]
         result = _solve(strict, emps, staffing, forced, *common, time_limit * 0.7, prefer=prefer, extras=extras, max_lib_trab=max_lib_trab,
-                        force_off=force_off, F=F, arranque=arr)
+                        force_off=force_off, F=F, arranque=arr, entra_prox=entra_prox, noche_prox=noche_prox)
         if result["ok"] and cajeros and (result["faltantes"] or result.get("libres_cortos")):
             # quedó un hueco (o alguien sin sus libres) por haber fijado antes a los cajeros:
             # probar todo junto, arrancando desde la solución que ya hay, y quedarse con lo mejor
             hints = {(a["employee_id"], a["date"], a["shift"], a["position"]) for a in result["assignments"]}
             alt = _solve(strict, emps, staffing, list(locked), *common, time_limit, prefer=prefer, extras=extras, max_lib_trab=max_lib_trab,
-                         hints=hints, force_off=force_off, F=F, arranque=arr)
+                         hints=hints, force_off=force_off, F=F, arranque=arr, entra_prox=entra_prox, noche_prox=noche_prox)
             # antes que dejar a alguien sin sus libres, preferimos dejar el hueco a la vista (el encargado decide)
-            key = lambda r: (bool(r.get("libres_cortos")), len(r["faltantes"]), r["costo"])
+            key = lambda r: (r["sin_manana"], bool(r.get("libres_cortos")), len(r["faltantes"]), r["costo"])
             if alt["ok"] and key(alt) < key(result):
                 result = alt
         if result["ok"]:
@@ -350,7 +355,7 @@ def _balance_libres(result, year, month, hist, emps, licenses, settings, closure
         done = False
         for a_id in short:
             for a in [x for x in A if x["employee_id"] == a_id and x["date"] in fix_days and x["shift"] != "T3"
-                      and x["position"] != "otro" and not x.get("locked")]:
+                      and x["position"] != "otro" and not x.get("locked") and not _manana_fija(settings, A, x, last)]:
                 d, s, p = a["date"], a["shift"], a["position"]
                 busy = {x["employee_id"] for x in A if x["date"] == d}
                 rest = [x for x in A if x is not a]
@@ -371,6 +376,8 @@ def _balance_libres(result, year, month, hist, emps, licenses, settings, closure
                     for cx in [x for x in rest if x["date"] == d and x["shift"] != "T3" and x["position"] != "otro"
                                and not x.get("locked")]:
                         c = by_id.get(cx["employee_id"])
+                        if s != cx["shift"] and _manana_fija(settings, A, cx, last):
+                            continue
                         if not can(c, d, s, p) or not can(b, d, cx["shift"], cx["position"]):
                             continue
                         nc = {**cx, "shift": s, "position": p}
@@ -400,13 +407,14 @@ def _plan_pistero_nights(emps, days, free_set, by_day, locked, lic, closed_shift
     - Rueda: el bloque se lo lleva el que hace más tiempo que no hace noche (salteando a quien tenga licencia);
       los suplentes de cajero (Christian, Nicolás) sólo si no queda nadie de la rueda.
     - El día siguiente a terminar sus noches, libre.
-    Devuelve (asignaciones de noche, {(empleado, fecha) que tienen que estar libres})."""
+    Devuelve (asignaciones de noche, {(empleado, fecha) que tienen que estar libres},
+    {quién arranca su bloque de noches el 1 del mes siguiente})."""
     def eligible(e):
         return (e["positions"].get("pistero") in ("principal", "suplente") and "T3" in (e.get("shifts") or SH)
                 and not e.get("jornalero") and not e.get("fuera") and e["positions"].get("cajero") != "principal")
     pool = [e for e in emps if eligible(e)]
     if not pool:
-        return [], set()
+        return [], set(), set()
     main = [e for e in pool if "cajero" not in e["positions"]]
     reserve = [e for e in pool if "cajero" in e["positions"]]
     n = len(days)
@@ -432,6 +440,12 @@ def _plan_pistero_nights(emps, days, free_set, by_day, locked, lic, closed_shift
             last_night[eid] = max(last_night.get(eid, -1), t)
     plan, force_off = [], set()
     blocks = sorted({(t - t0) // B for t, d in enumerate(days) if d in free_set})
+    def proximo(ok):
+        """A quién le toca el próximo bloque: el que hace más tiempo que no hace noche."""
+        queue = sorted(main, key=lambda e: last_night.get(e["id"], -10 ** 6)) + \
+            sorted(reserve, key=lambda e: last_night.get(e["id"], -10 ** 6))
+        return next((e for e in queue if ok(e)), None)
+
     for b in blocks:
         tdays = [t for t in range(n) if (t - t0) // B == b]
         free_t = [t for t in tdays if days[t] in free_set]
@@ -446,9 +460,7 @@ def _plan_pistero_nights(emps, days, free_set, by_day, locked, lic, closed_shift
         if chosen is None:
             def ok(e):
                 return all(days[t] not in lic.get(e["id"], ()) for t in free_t)
-            queue = sorted(main, key=lambda e: last_night.get(e["id"], -10 ** 6)) + \
-                sorted(reserve, key=lambda e: last_night.get(e["id"], -10 ** 6))
-            chosen = next((e for e in queue if ok(e)), None)
+            chosen = proximo(ok)
         if chosen is None:
             continue
         for t in free_t:
@@ -460,7 +472,23 @@ def _plan_pistero_nights(emps, days, free_set, by_day, locked, lic, closed_shift
         after = tdays[-1] + 1
         if after < n and days[after] in free_set:
             force_off.add((chosen["id"], days[after]))
-    return plan, force_off
+    entra_prox = set()
+    if (n - t0) % B == 0:
+        # el mes que viene arranca con un bloque nuevo: esa persona trabaja la mañana del último día de este mes
+        sig = [iso(parse_date(days[-1]) + timedelta(days=k)) for k in range(1, B + 1)]
+        e = proximo(lambda e: all(d not in lic.get(e["id"], ()) for d in sig))
+        if e:
+            entra_prox.add(e["id"])
+    return plan, force_off, entra_prox
+
+
+def _manana_fija(settings, A, a, last):
+    """¿Es la mañana antes de entrar a la noche? No se le saca en los retoques del final.
+    La mañana del último día del mes tampoco se toca: la noche puede arrancar el 1 del mes siguiente."""
+    if a["shift"] != "T1" or not filtro(settings, "manana_antes_noche"):
+        return False
+    sig = iso(parse_date(a["date"]) + timedelta(days=1))
+    return a["date"] == iso(last) or any(x["employee_id"] == a["employee_id"] and x["date"] == sig and x["shift"] == "T3" for x in A)
 
 
 def _alinear_bloques(days, fixed_who, closed_shift, first_free, B):
@@ -674,7 +702,10 @@ def _repair_holes(result, year, month, hist, emps, licenses, settings, closures,
         if any(k == "pegado" for k, *_ in ev):
             return False
         first, last = month_bounds(year, month)
-        return sum(1 for k, d, *_ in ev if k == "hora4" and iso(first) <= d <= iso(last)) <= max_h4
+        h4 = lambda evs: sum(1 for k, d, *_ in evs if k == "hora4" and iso(first) <= d <= iso(last))
+        # quien ya pasó el máximo por entrar 3 veces a la noche puede cubrir igual, sin sumar más
+        antes = h4(rest_events(employee_timeline(hist + A, closures).get(eid, [])))
+        return h4(ev) <= max(max_h4, antes)
 
     still, fixed = [], 0
     for d, s, p, n in result["holes"]:
@@ -717,7 +748,7 @@ def _repair_holes(result, year, month, hist, emps, licenses, settings, closures,
             if not done:
                 for a in [a for a in A if a["date"] == d and a["shift"] not in (s, "T3") and a["position"] != "otro" and not a.get("locked")]:
                     x = by_id.get(a["employee_id"])
-                    if not x or not can(x, d, s, p):
+                    if not x or not can(x, d, s, p) or _manana_fija(settings, A, a, month_bounds(year, month)[1]):
                         continue
                     moved = {**a, "shift": s, "position": p}
                     if not rest_ok(x["id"], moved, remove=a):
@@ -746,12 +777,14 @@ def _repair_holes(result, year, month, hist, emps, licenses, settings, closures,
 
 def _solve(strict, emps, staffing, locked, days, free_set, by_day, lic, B, max_h4,
            target_libres, max_seg, month_days, closed_shift, closed_d, time_limit, night_bonus=False,
-           prefer=frozenset(), extras=None, hints=None, force_off=None, max_lib_trab=1, F=None, arranque=None):
+           prefer=frozenset(), extras=None, hints=None, force_off=None, max_lib_trab=1, F=None, arranque=None,
+           entra_prox=frozenset(), noche_prox=None):
     F = F or {}
     on = lambda k: F.get(k, True)
     m = cp_model.CpModel()
     pen = []
     shortfalls = []
+    sin_manana = []
     x = {}
     ws = {}
     off = {}
@@ -982,6 +1015,27 @@ def _solve(strict, emps, staffing, locked, days, free_set, by_day, lic, B, max_h
                     if mm > best:
                         m.Add(z[k] == 0)
 
+        # --- la mañana antes de entrar a la noche se trabaja sí o sí (así gana las 4 horas) ---
+        # sólo se exceptúan la licencia y la estación cerrada ese día
+        if on("manana_antes_noche") and "T1" in allowed and not fuera:
+            def manana(t):
+                d = days[t]
+                return (d in free_set and d not in lic_e and (d, "T1") not in closed_shift and (eid, d) not in (force_off or ()))
+            for t in range(1, len(days)):
+                if manana(t - 1):
+                    v = m.NewBoolVar("")
+                    m.Add(v >= ws[ei, t, "T3"] - ws[ei, t - 1, "T3"] - ws[ei, t - 1, "T1"])
+                    sin_manana.append(v)
+            u = len(days) - 1   # último día del mes: la noche arranca el 1 del mes siguiente
+            if manana(u) and noche_prox and noche_prox not in lic_e:
+                entra = 1 if eid in entra_prox else 0
+                if phase_mode:
+                    entra = z[(-(u + 1)) % CICLO]
+                if phase_mode or entra:
+                    v = m.NewBoolVar("")
+                    m.Add(v >= entra - ws[ei, u, "T1"])
+                    sin_manana.append(v)
+
         # --- rueda de noches (pisteros) ---
         if "T3" in allowed and not night_bonus and not phase_mode and not night_pistero(e) and on("noche_bloque"):
             # La noche la hace siempre la misma persona 4 noches seguidas (cajero y pistero).
@@ -1129,6 +1183,7 @@ def _solve(strict, emps, staffing, locked, days, free_set, by_day, lic, B, max_h
                 pen.append(((130 if s == "T3" else 100) if night_bonus else W_UNFILLED, u))
                 unfilled.append((d, s, p, u))
 
+    pen += [(W_MANANA_NOCHE, v) for v in sin_manana]
     m.Minimize(sum(w * v for w, v in pen))
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = time_limit
@@ -1159,6 +1214,7 @@ def _solve(strict, emps, staffing, locked, days, free_set, by_day, lic, B, max_h
         "faltantes": faltantes,
         "holes": [(d, s, p, solver.Value(u)) for d, s, p, u in unfilled if solver.Value(u)],
         "optimo": status == cp_model.OPTIMAL,
+        "sin_manana": sum(solver.Value(v) for v in sin_manana),
         "libres_cortos": any(solver.Value(u) > 0 for u in shortfalls),
         "costo": solver.ObjectiveValue(),
     }

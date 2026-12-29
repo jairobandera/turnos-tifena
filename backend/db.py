@@ -27,6 +27,7 @@ DEFAULT_SETTINGS = {
     "filtros": {
         "noche_bloque": True,            # noches en bloque de 4 con la misma persona
         "noche_rueda": True,             # rueda de pisteros en la noche
+        "manana_antes_noche": True,      # la mañana antes de la primera noche se trabaja siempre (gana las 4 horas)
         "libre_post_noche": True,        # libre el día después de terminar las noches
         "sin_libre_en_noche": True,      # sin libre en medio de las noches
         "libre_semanal": True,           # al menos 1 libre por semana
